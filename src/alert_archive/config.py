@@ -40,7 +40,7 @@ class PathConfig:
         rubin_alert_archive_v2/
         ├── landing/       parquet chunks waiting to be ingested
         ├── state/         ingested log, format-change flag, lock
-        └── collections/   HATS collection; the daily runs write to its current version
+        └── collections/   HATS collections: daily/, which the daily runs write to, and weekly/
 
     Attributes
     ----------

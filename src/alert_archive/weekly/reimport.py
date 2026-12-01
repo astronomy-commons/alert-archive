@@ -1,17 +1,24 @@
-"""Re-import the current catalog as a new version of the collection, with a margin and an index.
+"""Re-import the daily catalog as a new version, with a margin and an index, in both trees.
+
+:func:`build_version` writes the weekly version, in flat files, and
+:func:`copy_to_daily` copies it into the daily tree, in leaf directories.
 
 Needs the hats and hats-import fixes that let ``ImportArguments.reimport_from_hats``
 read, and strictly validate, leaf pixel directories holding several files.
 """
 
 import logging
+import shutil
 from pathlib import Path
 
+import hats
 from dask.distributed import Client
+from hats.catalog.dataset.collection_properties import CollectionProperties
 from hats_import import CollectionArguments, ImportArguments, pipeline_with_client
 
 from ..baseline import CATALOG_NAME
 from ..config import ImportConfig
+from ..daily.increment import update_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +39,10 @@ def build_version(
     """Re-import a catalog as a versioned collection, and return its main catalog.
 
     The main catalog, ``rubin_alert_archive_<version>``, is repartitioned to at
-    most ``import_config.pixel_threshold`` rows per pixel, in leaf directories
-    the daily runs can add files to. hats-import then adds the margin and index
-    and writes the version's ``collection.properties``.
+    most ``import_config.pixel_threshold`` rows per pixel, in flat files
+    (``Npix=N.parquet``) that any recent lsdb can read over HTTP. hats-import
+    then adds the margin and index and writes the version's
+    ``collection.properties``.
 
     hats-import keeps ``source_dir``'s schema and raises a ``ValueError`` unless
     it reads as many rows as ``source_dir``'s metadata counts.
@@ -45,7 +53,7 @@ def build_version(
         source_dir,
         collection_dir / version,
         output_artifact_name=name,
-        npix_suffix="/",
+        npix_suffix=".parquet",
         pixel_threshold=import_config.pixel_threshold,
         resume=False,
         simple_progress_bar=import_config.simple_progress_bar,
@@ -76,3 +84,30 @@ def build_version(
     )
     pipeline_with_client(collection_args, client)
     return catalog_dir
+
+
+def copy_to_daily(weekly_version_dir: Path, daily_tree: Path):
+    """Copy a weekly version into the daily tree, moving each ``Npix=N.parquet`` to ``Npix=N/Npix=N.parquet``.
+
+    Raises
+    ------
+    ValueError
+        If the copy doesn't have as many rows as the weekly main catalog.
+    """
+    daily_version_dir = daily_tree / weekly_version_dir.name
+    logger.info("Copying %s to %s...", weekly_version_dir, daily_version_dir)
+    shutil.copytree(weekly_version_dir, daily_version_dir)
+
+    main_catalog = CollectionProperties.read_from_dir(daily_version_dir).hats_primary_table_url
+    weekly_info = hats.read_hats(weekly_version_dir / main_catalog).catalog_info
+    catalog_dir = daily_version_dir / main_catalog
+    for path in sorted((catalog_dir / "dataset").glob("Norder=*/Dir=*/Npix=*.parquet")):
+        leaf_dir = path.with_suffix("")  # Npix=N
+        leaf_dir.mkdir()
+        path.rename(leaf_dir / path.name)
+    weekly_info.copy_and_update(npix_suffix="/").to_properties_file(catalog_dir)
+    update_metadata(hats.read_hats(catalog_dir))
+
+    rows = hats.read_hats(catalog_dir).catalog_info.total_rows
+    if rows != weekly_info.total_rows:
+        raise ValueError(f"{catalog_dir} has {rows} rows, but the weekly one has {weekly_info.total_rows}")

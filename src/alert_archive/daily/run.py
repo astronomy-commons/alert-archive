@@ -1,4 +1,4 @@
-"""The daily run: ingest new chunks from the landing dir into the working catalog.
+"""The daily run: ingest new chunks from the landing dir into the daily catalog.
 
 Each run, while holding the pipeline lock:
 
@@ -10,7 +10,7 @@ Each run, while holding the pipeline lock:
 4. Checks every chunk's format from its footer, before anything is imported.
    If any chunk is in a format the catalog doesn't support, the run writes
    nothing, sets the format-change flag and emails.
-5. Imports the chunks with hats-import, aligned to the working catalog's
+5. Imports the chunks with hats-import, aligned to the daily catalog's
    pixels, then writes them into the catalog as ``Npix=<pixel>/<run_id>.parquet``
    and rebuilds the skymaps and metadata from disk.
 6. Logs the run in ``ingested.jsonl`` and sends the summary email.
@@ -34,6 +34,7 @@ from dask.distributed import Client
 from hats_import import pipeline_with_client
 from hats_import.catalog.arguments import ImportArguments
 
+from ..collection import current_catalog_dir
 from ..config import get_default_config
 from ..notify import daily_failure_summary, daily_summary, flag_set_summary, send_email
 from ..pipeline import Pipeline
@@ -58,7 +59,7 @@ INCREMENT_NAME = "increment"
 
 
 class DailyPipeline(Pipeline):
-    """Ingest the landing dir's new chunks into the working catalog."""
+    """Ingest the landing dir's new chunks into the daily catalog."""
 
     def run(self, client: Client, tmp_dir: Path, email: bool = True) -> RunRecord | None:
         """Run once, as described in the module docstring.
@@ -81,7 +82,8 @@ class DailyPipeline(Pipeline):
         Raises
         ------
         FileNotFoundError
-            If the ingested log has no runs, i.e. the baseline hasn't been built.
+            If the ingested log has no runs, i.e. the baseline hasn't been built,
+            or there's no daily catalog yet.
         alert_archive.state.LockHeldError
             If another job holds the pipeline lock.
         Exception
@@ -102,7 +104,8 @@ class DailyPipeline(Pipeline):
                 runs = state.runs()
                 if not runs:
                     raise FileNotFoundError(f"{state.log_path} has no runs; build the baseline first")
-                remove_orphan_files(paths.working_dir, [r.file_name for r in runs if r.file_name])
+                catalog_dir = current_catalog_dir(paths)
+                remove_orphan_files(catalog_dir, [r.file_name for r in runs if r.file_name])
 
                 run_id = new_run_id()
                 started = datetime.now(UTC).isoformat()
@@ -126,15 +129,15 @@ class DailyPipeline(Pipeline):
                 if chunks:
                     logger.info("Ingesting %d chunks as run %s...", len(chunks), run_id)
                     increment = import_increment(
-                        client, chunks, paths.working_dir, tmp_dir, self.config.import_config
+                        client, chunks, catalog_dir, tmp_dir, self.config.import_config
                     )
                     rows = write_partitions(
-                        increment, base_catalog_dir=paths.working_dir, parquet_name=f"{run_id}.parquet"
+                        increment, base_catalog_dir=catalog_dir, parquet_name=f"{run_id}.parquet"
                     )
                     num_rows = sum(rows.values())
-                    working = hats.read_hats(paths.working_dir)
-                    update_skymaps(working)
-                    update_metadata(working)
+                    catalog = hats.read_hats(catalog_dir)
+                    update_skymaps(catalog)
+                    update_metadata(catalog)
 
                 schema_id_counts = Counter()
                 for report in reports.values():
@@ -250,8 +253,8 @@ def format_change_details(report: ConformReport) -> dict:
     return {k: v for k, v in details.items() if v}
 
 
-def import_increment(client: Client, chunks, working_dir, tmp_dir: Path, import_config):
-    """Import the chunks into a temporary catalog aligned to the working catalog's pixels.
+def import_increment(client: Client, chunks, catalog_dir, tmp_dir: Path, import_config):
+    """Import the chunks into a temporary catalog aligned to the daily catalog's pixels.
 
     hats-import's ``existing_pixels`` keeps every existing pixel as it is
     (never split), and places alerts outside them in new pixels.
@@ -261,7 +264,7 @@ def import_increment(client: Client, chunks, working_dir, tmp_dir: Path, import_
     lsdb.Catalog
         The new alerts, with all columns.
     """
-    existing_pixels = [(p.order, p.pixel) for p in hats.read_hats(working_dir).get_healpix_pixels()]
+    existing_pixels = [(p.order, p.pixel) for p in hats.read_hats(catalog_dir).get_healpix_pixels()]
     args = ImportArguments(
         output_path=tmp_dir,
         output_artifact_name=INCREMENT_NAME,
