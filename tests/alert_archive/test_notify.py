@@ -5,6 +5,7 @@ from alert_archive.notify import (
     OK_MARK,
     PROBLEM_MARK,
     SUBJECT_PREFIX,
+    WARNING_MARK,
     daily_failure_summary,
     daily_summary,
     send_email,
@@ -101,3 +102,22 @@ def test_daily_failure_summary(monkeypatch):
     assert "ValueError: bad pixel" in body
     assert "alert-archive-daily-123.log" in body
     assert "TRACEBACK" in body and "test_daily_failure_summary" in body
+
+
+def test_daily_summary_reports_stale_lock():
+    """A taken-over stale lock is a warning, not a problem, and names the dead job."""
+    record = RunRecord(run_id="r4", started="t4")
+    holder = {"job": "daily", "since": "t3", "slurm_job_id": "123"}
+    subject, body = daily_summary(record, stale_lock=holder)
+
+    assert subject == f"{WARNING_MARK} daily r4: stale lock taken over"
+    assert "Slurm job 123 ended" in body
+
+
+def test_daily_summary_problem_mark_wins_over_stale_lock():
+    """A run with a real problem gets the problem mark even if it also took over a lock."""
+    record = RunRecord(run_id="r5", started="t5", skipped={"bad.parquet": "truncated"})
+    holder = {"job": "daily", "since": "t4", "slurm_job_id": "123"}
+    subject, _ = daily_summary(record, stale_lock=holder)
+
+    assert subject == f"{PROBLEM_MARK} daily r5: 1 chunk(s) skipped, stale lock taken over"
