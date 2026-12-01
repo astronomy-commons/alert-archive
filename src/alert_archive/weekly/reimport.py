@@ -49,6 +49,11 @@ def build_version(
         pixel_threshold=import_config.pixel_threshold,
         resume=False,
         simple_progress_bar=import_config.simple_progress_bar,
+        # No summary images or pages (on by default since hats-import 0.12).
+        create_skymap_png=False,
+        create_partition_info_png=False,
+        create_summary_html=False,
+        create_summary_md=False,
     )
     pipeline_with_client(import_args, client)
 
@@ -59,6 +64,11 @@ def build_version(
             output_path=collection_dir,
             output_artifact_name=version,
             simple_progress_bar=import_config.simple_progress_bar,
+            # Also passed on to the margin and index imports.
+            create_skymap_png=False,
+            create_partition_info_png=False,
+            create_summary_html=False,
+            create_summary_md=False,
         )
         .catalog(catalog_path=catalog_dir)
         .add_margin(margin_threshold=MARGIN_THRESHOLD, is_default=True, resume=False)

@@ -178,6 +178,10 @@ def test_hats_import(alert_sample_pq_path, tmp_path):
         input_file_list=[alert_sample_pq_path],
         file_reader=AlertReader(),
         progress_bar=False,
+        create_skymap_png=False,
+        create_partition_info_png=False,
+        create_summary_html=False,
+        create_summary_md=False,
     )
     with Client(n_workers=1, threads_per_worker=1, processes=False):
         pipeline_with_client(args, Client.current())
