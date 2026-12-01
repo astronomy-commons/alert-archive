@@ -461,7 +461,19 @@ class PipelineState:
             self.lock_path.unlink(missing_ok=True)
 
     def _create_lock(self) -> int:
-        """Create the lock file, taking over a stale one; return its descriptor."""
+        """Create the lock file, taking over a stale one.
+
+        Returns
+        -------
+        int
+            File descriptor of the new, empty lock file, open for writing.
+
+        Raises
+        ------
+        LockHeldError
+            If the lock is held and isn't stale, or another job took it
+            while this one was taking over a stale lock.
+        """
         try:
             return os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
@@ -481,11 +493,25 @@ class PipelineState:
             raise LockHeldError(f"{self.lock_path} was just taken by another job.") from None
 
     def _remove_stale_lock(self, text: str) -> bool:
-        """Remove the lock if its holder's Slurm job has ended. Return whether it was removed.
+        """Remove the lock if its holder's Slurm job has ended.
 
-        ``text`` is the lock's contents as read. The lock is first moved aside
-        and compared with ``text``, so that if another job took over the
-        stale lock first, its new lock is put back rather than removed.
+        The lock is first moved aside and compared with ``text``, so that if
+        another job took over the stale lock first, its new lock is put back
+        rather than removed.
+
+        Parameters
+        ----------
+        text : str
+            The lock's contents, as the caller read them.
+
+        Returns
+        -------
+        bool
+            True if the lock is gone and the caller can try to create it:
+            either it was stale and was removed here, or it had already been
+            removed. False if it's still held: it isn't valid JSON, has no
+            Slurm job ID, its job is running or can't be checked, or another
+            job replaced it.
         """
         try:
             holder = json.loads(text)
@@ -513,6 +539,11 @@ class PipelineState:
 
 def slurm_job_running(job_id) -> bool | None:
     """Whether a Slurm job is still running (or pending).
+
+    Parameters
+    ----------
+    job_id : str or int
+        The Slurm job ID, as in ``$SLURM_JOB_ID``.
 
     Returns
     -------
