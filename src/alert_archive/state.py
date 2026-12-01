@@ -482,11 +482,13 @@ class PipelineState:
             text = self.lock_path.read_text()
         except FileNotFoundError:
             text = None  # released just now; try again below
-        if text is not None and not self._remove_stale_lock(text):
-            raise LockHeldError(
-                f"{self.lock_path} is held by {text.strip()}. "
-                "If that job is no longer running, delete the file."
-            )
+        if text is not None:
+            removed = self._remove_stale_lock(text)
+            if not removed:
+                raise LockHeldError(
+                    f"{self.lock_path} is held by {text.strip()}. "
+                    "If that job is no longer running, delete the file."
+                )
         try:
             return os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
