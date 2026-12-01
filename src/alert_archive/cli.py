@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from alert_archive import convert_from_avro
-from alert_archive.collection import DAILY, WEEKLY, set_default_catalog
+from alert_archive.collection import set_default_catalog
 from alert_archive.config import PathConfig
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ def _parser() -> argparse.ArgumentParser:
         help="point the root of collections/ at the daily or weekly catalog",
     )
     default_cmd.set_defaults(handler=_set_default)
-    default_cmd.add_argument("catalog", choices=[DAILY, WEEKLY])
+    default_cmd.add_argument("catalog", choices=["daily", "weekly"])
     default_cmd.add_argument("--root", type=Path, default=PathConfig().root, help="default: the real archive")
     return parser
 

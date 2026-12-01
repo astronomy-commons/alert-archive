@@ -14,13 +14,10 @@ import hats
 from dask.distributed import Client
 
 from ..collection import (
-    DAILY,
-    WEEKLY,
     collection_versions,
     current_catalog_dir,
     remove_versions,
     set_current_version,
-    tree_dir,
 )
 from ..config import DaskConfig, PathConfig, get_default_config
 from ..daily.increment import remove_orphan_files, update_metadata
@@ -82,7 +79,6 @@ class WeeklyPipeline(Pipeline):
                 send_email(*weekly_skipped_summary(flag))
                 return None
 
-            daily_tree, weekly_tree = tree_dir(paths, DAILY), tree_dir(paths, WEEKLY)
             source_dir = current_catalog_dir(paths)
             previous = source_dir.parent.name
             version = new_run_id(date_only=True)
@@ -91,20 +87,22 @@ class WeeklyPipeline(Pipeline):
                     f"{source_dir} is already today's version. Versions are named by their date, "
                     "so the re-import runs at most once a day."
                 )
-            for tree in (daily_tree, weekly_tree):
+            for tree in (paths.daily_dir, paths.weekly_dir):
                 remove_versions(tree, {version})
 
             runs = state.runs()
             remove_orphan_files(source_dir, [r.file_name for r in runs if r.file_name])
             update_metadata(hats.read_hats(source_dir))
 
-            catalog_dir = build_version(client, source_dir, weekly_tree, version, self.config.import_config)
-            copy_to_daily(weekly_tree / version, daily_tree)
+            catalog_dir = build_version(
+                client, source_dir, paths.weekly_dir, version, self.config.import_config
+            )
+            copy_to_daily(paths.weekly_dir / version, paths.daily_dir)
 
             state._mark_consolidated(r.run_id for r in runs if not r.consolidated)
             set_current_version(paths, version)
             logger.info("Version %s is now current.", version)
-            for tree in (daily_tree, weekly_tree):
+            for tree in (paths.daily_dir, paths.weekly_dir):
                 remove_versions(tree, collection_versions(tree) - {version, previous})
         return catalog_dir
 

@@ -76,6 +76,21 @@ class PathConfig:
         """The baseline's HATS catalog, until it's moved into ``collections/``."""
         return self.root / "working"
 
+    @property
+    def collections_dir(self) -> Path:
+        """The collections users read and the pipeline maintains."""
+        return self.root / "collections"
+
+    @property
+    def daily_dir(self) -> Path:
+        """The daily catalog's versions. Over HTTP, only hats >= 0.12.0 reads it."""
+        return self.collections_dir / "daily"
+
+    @property
+    def weekly_dir(self) -> Path:
+        """The weekly catalog's versions, which any recent lsdb reads."""
+        return self.collections_dir / "weekly"
+
     def __post_init__(self):
         """Ensure paths are Path objects"""
         if isinstance(self.root, str):
