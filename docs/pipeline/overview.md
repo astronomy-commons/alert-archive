@@ -113,8 +113,8 @@ until we're fully confident in the live catalog.
 | {py:mod}`alert_archive.weekly.reimport` | Re-imports the catalog as a new version with a margin and an index |
 | {py:mod}`alert_archive.collection` | Finds the current catalog, makes a version current, deletes old ones, and moves `working/` in once |
 | {py:mod}`alert_archive.baseline` | The one-time baseline import |
-| {py:mod}`alert_archive.mock.replay` | The one-time replay of the Parquet dump |
 
-The Slurm scripts that run them are in `scripts/`: `daily.sbatch`, `weekly.sbatch`,
-`baseline.sbatch` and `replay.sbatch`. For why the pipeline is built this way,
+The Slurm scripts that run them are in `scripts/`: `daily.sbatch`, `weekly.sbatch`
+and `baseline.sbatch`. The replay's code was removed after the first build; see
+[First build](first_build.md#where-the-code-went). For why the pipeline is built this way,
 see the [design doc](../design/incremental_data_flow.md).

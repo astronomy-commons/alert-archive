@@ -53,8 +53,8 @@ class PathConfig:
         (usually ``/tmp``, which can be small).
     dump_dir : pathlib.Path
         Neven Caplar's parquet dump of the alert archive, outside the root.
-        The baseline is built from its first chunks, and the rest are
-        replayed through the daily pipeline.
+        The baseline is built from its first chunks; the rest were
+        replayed through the daily pipeline during the first build.
     """
 
     root: Path = Path("/sdf/data/rubin/shared/lsdb_commissioning/rubin_alert_archive_v2")

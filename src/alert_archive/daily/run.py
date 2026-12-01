@@ -70,8 +70,7 @@ class DailyPipeline(Pipeline):
         tmp_dir : pathlib.Path
             Temporary directory for the night's import.
         email : bool
-            Whether to send the summary email. The replay turns this off and
-            sends one email at the end.
+            Whether to send the summary email, e.g. off for a manual run.
 
         Returns
         -------

@@ -58,7 +58,7 @@ has a four-hour limit. It refuses to run if `working/` exists or
 
 ## The replay
 
-The replay ({py:mod}`alert_archive.mock.replay`) fed the rest of the dump
+The replay fed the rest of the dump
 through the daily run as if it had arrived one night at a time. For each alertId
 prefix after the baseline (roughly one night), it copies that prefix's chunks
 into `landing/` and starts a daily run. Its 72 runs took about three hours,
@@ -76,18 +76,13 @@ The replay can be stopped and resubmitted. Prefixes whose chunks are all logged
 are skipped, and the next run cleans up after a killed one. Two of its jobs were
 preempted, and resubmitting picked up where they left off.
 
-### Running it
+### Where the code went
 
-```bash
-cd ~/alert-archive
-sbatch --mail-user=<you@example.org> scripts/replay.sbatch
-
-# Or, as a trial, only the first night:
-sbatch --mail-user=<you@example.org> --export=ALL,MAX_NIGHTS=1 scripts/replay.sbatch
-```
-
-It needs the baseline first. It uses the daily run's Dask settings (8 workers of
-16 GiB) and has an eight-hour limit.
+The replay's code (`alert_archive.mock.replay`, `scripts/replay.sbatch` and its
+tests) was removed once the first build was done, since nothing else uses it.
+It's in the git history: commit `4ab5fea` is the last one that has it. It ran
+as a Slurm job with the daily run's Dask settings (8 workers of 16 GiB) and an
+eight-hour limit.
 
 ### The result
 
@@ -117,7 +112,8 @@ catalog ever has to be rebuilt from the dump:
 
 1. Move the existing `state/` and `collections/` aside.
 2. Run the baseline, move `working/` into `collections/` with `adopt_working`
-   (see [Runbook](runbook.md)), then run the replay. The replay's first run also ingests
+   (see [Runbook](runbook.md)), then run the replay from commit `4ab5fea`
+   (see [Where the code went](#where-the-code-went)). The replay's first run also ingests
    every chunk the converter has written to `landing/`, since the new log
    doesn't list them, so when the replay finishes the catalog is up to date.
 

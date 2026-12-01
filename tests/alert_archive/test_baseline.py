@@ -54,7 +54,7 @@ def run_baseline(config, tmp_path, chunks=None):
 
 
 def test_baseline_chunks_stop_at_last_chunk(dump_dir):
-    """Chunks up to the last baseline chunk are selected, sorted; later ones are left for the replay.
+    """Chunks up to the last baseline chunk are selected, sorted; later ones are left out.
 
     The duplicate chunk sorts before the last baseline chunk but is skipped.
     """
