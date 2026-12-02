@@ -2,7 +2,8 @@
 
 This runs once, before any daily run. It imports the dump's chunks from
 2026-06-26 with hats-import into an empty ``working/`` directory. The later
-chunks are replayed through the daily pipeline afterwards.
+chunks were replayed through the daily pipeline afterwards, during the first
+build.
 
 The catalog uses leaf pixel directories, and follows ppdb_hats' file naming:
 consolidated files, from this import and later weekly re-imports, keep
@@ -10,7 +11,7 @@ hats-import's default name ``Npix=<pixel>/Npix=<pixel>.parquet``, while daily
 runs add ``Npix=<pixel>/<run_id>.parquet``.
 
 The import is logged in ``ingested.jsonl`` as one run, so its chunks count as
-ingested and the replay skips them.
+ingested and later runs skip them.
 """
 
 import logging

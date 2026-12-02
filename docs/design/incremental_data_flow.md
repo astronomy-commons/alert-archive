@@ -116,7 +116,8 @@ for this repo, red = alert-format-change handling, orange dashed = not settled y
   summary at the end. It skips prefixes that are already ingested, so it can be
   stopped and resubmitted, and it stops at the first format change. Chunks
   already in `landing/` (e.g. from the converter) get ingested with the first
-  night. Run it with `scripts/replay.sbatch`.
+  night. Run it with `scripts/replay.sbatch`. (Both were removed after the
+  first build; commit `4ab5fea` is the last one that has them.)
 - **The daily run** (`daily/run.py`), under the lock: stops if the
   format-change flag is set, removes orphans, finds landing chunks not yet
   ingested, checks every chunk's format from its parquet footer, then imports
