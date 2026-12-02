@@ -177,6 +177,12 @@ class BaselinePipeline(Pipeline):
                 tmp_dir=tmp_dir,
                 resume=False,  # can't resume: tmp_dir is deleted on exit, and an existing working/ is refused
                 simple_progress_bar=import_config.simple_progress_bar,
+                # No summary images or pages (on by default since hats-import 0.12): daily runs
+                # don't regenerate them, so they would go stale after the first increment.
+                create_skymap_png=False,
+                create_partition_info_png=False,
+                create_summary_html=False,
+                create_summary_md=False,
             )
             pipeline_with_client(args, client)
             _set_catalog_name(paths.working_dir, CATALOG_NAME)

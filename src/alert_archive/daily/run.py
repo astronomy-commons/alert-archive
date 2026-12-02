@@ -275,6 +275,12 @@ def import_increment(client: Client, chunks, working_dir, tmp_dir: Path, import_
         tmp_dir=tmp_dir,
         resume=False,
         simple_progress_bar=import_config.simple_progress_bar,
+        # The increment is a temporary catalog, so skip its summary images and pages
+        # (on by default since hats-import 0.12).
+        create_skymap_png=False,
+        create_partition_info_png=False,
+        create_summary_html=False,
+        create_summary_md=False,
     )
     pipeline_with_client(args, client)
     return lsdb.open_catalog(tmp_dir / INCREMENT_NAME, columns="all")
