@@ -4,8 +4,8 @@ This module provides an abstract ``Pipeline`` base class that handles
 common orchestration tasks such as creating a Dask client, managing a
 temporary directory, and invoking the pipeline-specific ``run`` method.
 
-Adapted from ``ppdb_hats/pipeline.py`` in ppdb_hats
-(https://github.com/astronomy-commons/ppdb_hats, commit 241b4f2).
+Adapted from ``ppdb_hats/pipeline.py`` in ppdb-hats
+(https://github.com/astronomy-commons/ppdb-hats, commit 241b4f2).
 """
 
 import logging
