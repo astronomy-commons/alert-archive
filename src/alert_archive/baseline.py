@@ -5,7 +5,7 @@ This runs once, before any daily run. It imports the dump's chunks from
 chunks were replayed through the daily pipeline afterwards, during the first
 build.
 
-The catalog uses leaf pixel directories, and follows ppdb_hats' file naming:
+The catalog uses leaf pixel directories, and follows ppdb-hats' file naming:
 consolidated files, from this import and later weekly re-imports, keep
 hats-import's default name ``Npix=<pixel>/Npix=<pixel>.parquet``, while daily
 runs add ``Npix=<pixel>/<run_id>.parquet``.

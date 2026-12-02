@@ -30,7 +30,7 @@ flowchart TD
         D1["Find unprocessed batches<br/>(compare with ingested-file list)"]
         D2["AlertReader transform<br/>add ra/dec, struct → nested, drop cutouts"]
         D3["Cast to catalog columns (1101)<br/>stop before writing on unknown format"]
-        D4["Write Npix=N/&lt;run_id&gt;.parquet,<br/>update skymaps + metadata,<br/>add batches to ingested list<br/>(ppdb_hats increment.py)"]
+        D4["Write Npix=N/&lt;run_id&gt;.parquet,<br/>update skymaps + metadata,<br/>add batches to ingested list<br/>(ppdb-hats increment.py)"]
         D1 --> D2 --> D3 --> D4
         D3 -->|"unknown format"| FLAG["Stop the run, write nothing,<br/>set format-change flag + email"]
     end
@@ -72,7 +72,7 @@ flowchart TD
     class LIVE tbd
 ```
 
-Key: green = existing code (from the notebook or ppdb_hats), blue = new code
+Key: green = existing code (from the notebook or ppdb-hats), blue = new code
 for this repo, red = alert-format-change handling, orange dashed = not settled yet.
 
 ## Decisions
@@ -126,7 +126,7 @@ for this repo, red = alert-format-change handling, orange dashed = not settled y
   named `<6-digit prefix>__<start>-<end>.parquet` are skipped and reported,
   which keeps out duplicate directories like `17005/`. A run with nothing new
   is still logged and emailed, so a missing email means a missing run.
-- **File naming follows ppdb_hats.** Each pixel is a leaf directory. Its
+- **File naming follows ppdb-hats.** Each pixel is a leaf directory. Its
   consolidated file, written by the baseline and later by each weekly
   re-import, keeps hats-import's default name `Npix=<pixel>.parquet`. Each
   daily run adds a `<run_id>.parquet` next to it.
@@ -231,7 +231,7 @@ for this repo, red = alert-format-change handling, orange dashed = not settled y
 - **Notification:** email via `mail`, to a configurable list of recipients.
   It starts with olynn@andrew.cmu.edu; others can be added as wanted.
 - **Safe re-runs:** after writing, the daily run recomputes the metadata from
-  the files on disk rather than adding to the old totals (unlike ppdb_hats):
+  the files on disk rather than adding to the old totals (unlike ppdb-hats):
   the pixel list from the leaf directories, row counts and max rows from the
   parquet footers, `_metadata` and the per-partition column statistics from
   the same footers, and the skymaps from each file's spatial index column. A
@@ -339,7 +339,7 @@ schedule until step 9.
 | 2 | **Reader** | `reader.py` (the notebook's `AlertReader`), small test fixtures cut from the dump, tests | small |
 | 3 | **Schema** | `schema.py`: 1101 target columns, casting, `schemaId` mock, unknown-format detection | small |
 | 4 | **State + notify** | `state.py` (ingested log, format-change flag, lock), `notify.py` (email) | small |
-| 5 | **Increment** | `daily/increment.py` from ppdb_hats with recompute-from-disk metadata, one-schema write check, orphan-file cleanup; `config.py`, `pipeline.py` | medium |
+| 5 | **Increment** | `daily/increment.py` from ppdb-hats with recompute-from-disk metadata, one-schema write check, orphan-file cleanup; `config.py`, `pipeline.py` | medium |
 | 6 | **Baseline** | `baseline.py`: full import of the Jun 26 chunks into `working/` (skipping the 5-digit duplicates; 200k-row partitions), logged as one run; `scripts/baseline.sbatch` to run it; `AlertReader` always conforms to the catalog's columns; consolidated `Npix=<pixel>.parquet` names exempt from orphan cleanup | small |
 | 7 | **Daily run + replay** | `daily/run.py` (incl. footer format check, stop + flag + email on an unknown format, orphan cleanup at start, skips misnamed chunks), `mock/replay.py` (one prefix per run, via `landing/`), `scripts/replay.sbatch`, end-to-end test (baseline → replay) | medium |
 | 8 | **Weekly re-import** | `weekly/run.py`, `weekly/reimport.py`, `collection.py`: re-import into a new dated version of `collections/` with margin and `diaSourceId` index, `_mark_consolidated`, atomic swap, keep the previous version; `collection.adopt_working` to move `working/` in once; `scripts/weekly.sbatch` | medium |

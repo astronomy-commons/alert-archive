@@ -1,7 +1,7 @@
 """Write a daily increment into the working catalog and bring its metadata up to date.
 
-Adapted from ``ppdb_hats/daily/increment.py`` in ppdb_hats
-(https://github.com/astronomy-commons/ppdb_hats, commit 241b4f2), with two
+Adapted from ``ppdb_hats/daily/increment.py`` in ppdb-hats
+(https://github.com/astronomy-commons/ppdb-hats, commit 241b4f2), with two
 changes:
 
 - The skymaps and metadata are recomputed from the files on disk instead of
@@ -50,7 +50,7 @@ def consolidated_file_name(pixel: HealpixPixel) -> str:
     """Name of a pixel's consolidated file, e.g. ``Npix=6.parquet``.
 
     The baseline and the weekly re-imports write these: hats-import's default
-    name in a leaf directory, as in ppdb_hats. Daily runs add
+    name in a leaf directory, as in ppdb-hats. Daily runs add
     ``<run_id>.parquet`` next to them.
     """
     return f"Npix={pixel.pixel}.parquet"

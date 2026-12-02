@@ -3,8 +3,8 @@
 Dataclasses for the Dask client, the filesystem layout of the v2 archive and
 the hats-import settings, with defaults for running on S3DF.
 
-Adapted from ``ppdb_hats/config.py`` in ppdb_hats
-(https://github.com/astronomy-commons/ppdb_hats, commit 241b4f2).
+Adapted from ``ppdb_hats/config.py`` in ppdb-hats
+(https://github.com/astronomy-commons/ppdb-hats, commit 241b4f2).
 """
 
 import os
