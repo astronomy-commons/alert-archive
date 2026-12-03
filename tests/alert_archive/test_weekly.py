@@ -4,28 +4,23 @@ from pathlib import Path
 import hats
 import lsdb
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
-from alert_archive import baseline
-from alert_archive.baseline import CATALOG_NAME, BaselinePipeline
-from alert_archive.collection import (
-    adopt_working,
-    collection_versions,
-    collections_dir,
-    current_catalog_dir,
-)
+from alert_archive.baseline import CATALOG_NAME
+from alert_archive.collection import collection_versions, current_catalog_dir
 from alert_archive.config import ImportConfig, PathConfig, get_default_config
 from alert_archive.daily.increment import (
     consolidated_file_name,
     leaf_files,
     update_metadata,
+    update_skymaps,
 )
+from alert_archive.daily.run import DailyPipeline
 from alert_archive.state import PipelineState, RunRecord
 from alert_archive.weekly import run as weekly_run
-from alert_archive.weekly.reimport import INDEX_COLUMN
+from alert_archive.weekly.reimport import INDEX_COLUMN, copy_to_daily
 from alert_archive.weekly.run import WEEKLY_DASK, WeeklyPipeline, main
-from conftest import DATA_DIR
+from conftest import ADOPTED, shift_ids
 from dask.distributed import Client
 
 BASELINE_ROWS = 12
@@ -37,17 +32,14 @@ DAILY_ROWS = 3
 PIXEL_THRESHOLD = 4
 """Rows per partition for the re-import, small enough to split the sample alerts."""
 
-BASELINE_RUN = "20261027T031500Z"
-"""The run ID of the baseline. Orphan cleanup needs every later run and orphan to sort after it."""
-
 DAILY_RUN = "20261102T225212Z"
 """The run ID of a daily run after the baseline."""
 
-ADOPTED = "20261101"
-"""The collection's first version: the baseline's working/, moved in by ``adopt_working``."""
-
 FIRST_WEEKLY = "20261107"
 """The version the test re-imports make."""
+
+SECOND_WEEKLY = "20261114"
+"""The version the re-import a week later makes."""
 
 
 def run_weekly(config, version):
@@ -66,20 +58,25 @@ def add_daily_run(config) -> Path:
     """
     catalog_dir = current_catalog_dir(config.paths)
     first_file = next(iter(leaf_files(catalog_dir).values()))[0]
-    table = pq.ParquetFile(first_file).read().slice(0, DAILY_ROWS)
-    index = table.schema.get_field_index(INDEX_COLUMN)
-    table = table.set_column(index, INDEX_COLUMN, pc.add(table[INDEX_COLUMN], 10**15))
+    table = shift_ids(pq.ParquetFile(first_file).read().slice(0, DAILY_ROWS), 10**15)
     path = first_file.parent / f"{DAILY_RUN}.parquet"
     pq.write_table(table, path)
     run = RunRecord(DAILY_RUN, started=DAILY_RUN, chunks=["chunk"], num_rows=DAILY_ROWS)
     PipelineState(config.paths.state_dir).append_run(run)
+    update_skymaps(hats.read_hats(catalog_dir))
     update_metadata(hats.read_hats(catalog_dir))
     return path
 
 
+def flat_files(catalog_dir) -> list[Path]:
+    """A catalog's flat pixel files, ``Npix=N.parquet``."""
+    return sorted((Path(catalog_dir) / "dataset").glob("Norder=*/Dir=*/Npix=*.parquet"))
+
+
 def read_alerts(catalog_dir) -> pa.Table:
-    """Every alert in a catalog's leaf files, sorted by ``diaSourceId``."""
+    """Every alert in a catalog's files, flat or in leaf directories, sorted by ``diaSourceId``."""
     files = [path for pixel_files in leaf_files(catalog_dir).values() for path in pixel_files]
+    files += flat_files(catalog_dir)
     return pa.concat_tables(pq.ParquetFile(path).read() for path in files).sort_by(INDEX_COLUMN)
 
 
@@ -98,111 +95,125 @@ def logged_runs(config) -> dict[str, RunRecord]:
     return {run.run_id: run for run in PipelineState(config.paths.state_dir).runs()}
 
 
-@pytest.fixture(scope="module")
-def adopted_root(tmp_path_factory):
-    """A v2 root whose collection's only version, :data:`ADOPTED`, is the baseline of the sample alerts.
-
-    Built once per module, since the baseline is slow; :func:`config` gives each test its own copy.
-    """
-    tmp_path = tmp_path_factory.mktemp("adopted")
-    dump = tmp_path / "dump"
-    dump.mkdir()
-    shutil.copy(DATA_DIR / "alert_sample.parquet", dump / "170019__00000000-00000012.parquet")
-    paths = PathConfig(root=tmp_path / "v2", dump_dir=dump, tmp_dir=tmp_path)
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(baseline, "new_run_id", lambda: BASELINE_RUN)
-        with Client(n_workers=1, threads_per_worker=1, processes=False) as client:
-            BaselinePipeline(get_default_config(paths=paths)).run(client, tmp_path)
-    adopt_working(paths, ADOPTED)
-    return paths.root
-
-
 @pytest.fixture
-def config(tmp_path, adopted_root):
-    """Config for a test's own copy of the adopted root, with a pixel threshold the sample alerts exceed."""
-    shutil.copytree(adopted_root, tmp_path / "v2")
+def config(v2_config):
+    """:func:`v2_config`'s copy of the adopted baseline, with a pixel threshold the sample alerts exceed."""
     return get_default_config(
-        paths=PathConfig(root=tmp_path / "v2", tmp_dir=tmp_path),
-        import_config=ImportConfig(pixel_threshold=PIXEL_THRESHOLD),
+        paths=v2_config.paths, import_config=ImportConfig(pixel_threshold=PIXEL_THRESHOLD)
     )
 
 
 def test_weekly_makes_new_version_current(config):
     """A re-import merges the daily runs into a new version, rebalanced and with a margin and an
-    index, and makes it current."""
+    index, flat in the weekly tree and in leaf directories in the daily tree, and makes it current."""
     paths = config.paths
-    collection_dir = collections_dir(paths)
     previous_dir = current_catalog_dir(paths)
     add_daily_run(config)
     alerts = read_alerts(previous_dir)
 
-    catalog_dir = run_weekly(config, FIRST_WEEKLY)
+    weekly_catalog = run_weekly(config, FIRST_WEEKLY)
 
     name = f"{CATALOG_NAME}_{FIRST_WEEKLY}"
-    assert catalog_dir == collection_dir / FIRST_WEEKLY / name
-    assert current_catalog_dir(paths) == catalog_dir
+    assert weekly_catalog == paths.weekly_dir / FIRST_WEEKLY / name
+    daily_catalog = current_catalog_dir(paths)
+    assert daily_catalog == paths.daily_dir / FIRST_WEEKLY / name
 
-    # It has every alert, in more, smaller pixels, each with one file.
-    assert_same_alerts(read_alerts(catalog_dir), alerts)
-    files = leaf_files(catalog_dir)
+    # The weekly catalog has every alert, in more, smaller pixels, each one flat file.
+    assert_same_alerts(read_alerts(weekly_catalog), alerts)
+    files = flat_files(weekly_catalog)
     assert len(files) > 1
-    for pixel, pixel_files in files.items():
+    for path in files:
+        assert pq.read_metadata(path).num_rows <= PIXEL_THRESHOLD
+    assert hats.read_hats(weekly_catalog).catalog_info.npix_suffix == ".parquet"
+
+    # The daily catalog has the same pixels, in the leaf directories the daily runs add files to.
+    assert_same_alerts(read_alerts(daily_catalog), alerts)
+    daily_files = leaf_files(daily_catalog)
+    assert set(daily_files) == set(hats.read_hats(weekly_catalog).get_healpix_pixels())
+    for pixel, pixel_files in daily_files.items():
         assert [p.name for p in pixel_files] == [consolidated_file_name(pixel)]
-        assert pq.read_metadata(pixel_files[0]).num_rows <= PIXEL_THRESHOLD
+    assert hats.read_hats(daily_catalog).catalog_info.npix_suffix == "/"
 
-    # It keeps the leaf directories the daily runs add files to.
-    assert hats.read_hats(catalog_dir).catalog_info.npix_suffix == "/"
-
-    catalog = lsdb.open_catalog(collection_dir)
-    assert catalog.margin is not None
+    # The root and both trees open with their margin and index.
     daily_alert = alerts[INDEX_COLUMN][-1].as_py()  # the highest ID is a daily run's
-    assert len(catalog.id_search(values={INDEX_COLUMN: daily_alert}).compute()) == 1
+    for path in (paths.collections_dir, paths.daily_dir, paths.weekly_dir):
+        catalog = lsdb.open_catalog(path)
+        assert catalog.margin is not None
+        assert len(catalog.id_search(values={INDEX_COLUMN: daily_alert}).compute()) == 1
 
     assert all(run.consolidated for run in logged_runs(config).values())
 
 
+def test_daily_run_after_weekly(config, raw_alerts):
+    """The real daily run adds its alerts to the new version the re-import made in the daily tree."""
+    run_weekly(config, FIRST_WEEKLY)
+    landing = config.paths.landing_dir
+    landing.mkdir()
+    pq.write_table(shift_ids(raw_alerts.slice(0, 4), 1), landing / "313629__00000000-00000004.parquet")
+
+    with Client(n_workers=1, threads_per_worker=1, processes=False) as client:
+        record = DailyPipeline(config).run(client, config.paths.tmp_dir, email=False)
+
+    assert record.num_rows == 4
+    catalog_dir = current_catalog_dir(config.paths)
+    assert catalog_dir.parent.name == FIRST_WEEKLY
+    assert hats.read_hats(catalog_dir).catalog_info.total_rows == BASELINE_ROWS + 4
+
+
 def test_weekly_keeps_previous_version(config):
     """The version the re-import read is kept and still opens on its own; older ones are deleted."""
-    collection_dir = collections_dir(config.paths)
     add_daily_run(config)
-    (collection_dir / "20261025").mkdir()  # a version older than the current one
+    paths = config.paths
+    for tree in (paths.daily_dir, paths.weekly_dir):
+        (tree / "20261025").mkdir(parents=True)  # a version older than the current one
 
     run_weekly(config, FIRST_WEEKLY)
 
-    assert collection_versions(collection_dir) == {ADOPTED, FIRST_WEEKLY}
-    previous = lsdb.open_catalog(collection_dir / ADOPTED)
+    assert collection_versions(paths.daily_dir) == {ADOPTED, FIRST_WEEKLY}
+    assert collection_versions(paths.weekly_dir) == {FIRST_WEEKLY}
+    previous = lsdb.open_catalog(paths.daily_dir / ADOPTED)
     assert len(previous.compute()) == BASELINE_ROWS + DAILY_ROWS
 
 
 def test_failed_weekly_changes_nothing(config, monkeypatch):
-    """A re-import that fails after building the version leaves the collection and the log as they were,
-    and a retry the same day replaces the directory it left behind."""
+    """A re-import that fails after building the version leaves every pointer and the log as they were,
+    and a retry the same day replaces the directories it left behind."""
     paths = config.paths
-    collection_dir = collections_dir(paths)
-    properties_file = collection_dir / "collection.properties"
-    properties = properties_file.read_bytes()
+    run_weekly(config, FIRST_WEEKLY)
     add_daily_run(config)
+    dirs = (paths.collections_dir, paths.daily_dir, paths.weekly_dir)
+    pointers = [d / "collection.properties" for d in dirs]
+    before = [p.read_bytes() for p in pointers]
 
-    build_version = weekly_run.build_version
-
-    def build_then_fail(*args):
-        build_version(*args)
+    def copy_then_fail(*args):
+        copy_to_daily(*args)
         raise RuntimeError("failed on purpose")
 
     with monkeypatch.context() as mp:
-        mp.setattr(weekly_run, "build_version", build_then_fail)
+        mp.setattr(weekly_run, "copy_to_daily", copy_then_fail)
         with pytest.raises(RuntimeError, match="failed on purpose"):
-            run_weekly(config, FIRST_WEEKLY)
+            run_weekly(config, SECOND_WEEKLY)
 
-    assert properties_file.read_bytes() == properties
+    assert [p.read_bytes() for p in pointers] == before
     assert not logged_runs(config)[DAILY_RUN].consolidated
-    assert collection_versions(collection_dir) == {ADOPTED, FIRST_WEEKLY}
 
-    catalog_dir = run_weekly(config, FIRST_WEEKLY)
+    catalog_dir = run_weekly(config, SECOND_WEEKLY)
 
-    assert current_catalog_dir(paths) == catalog_dir
+    assert current_catalog_dir(paths).parent.name == SECOND_WEEKLY
     assert len(read_alerts(catalog_dir)) == BASELINE_ROWS + DAILY_ROWS
-    assert collection_versions(collection_dir) == {ADOPTED, FIRST_WEEKLY}
+    for tree in (paths.daily_dir, paths.weekly_dir):
+        assert collection_versions(tree) == {FIRST_WEEKLY, SECOND_WEEKLY}
+
+
+def test_copy_to_daily_checks_rows(config, tmp_path):
+    """A daily copy with fewer rows than the weekly catalog is refused."""
+    weekly_catalog = run_weekly(config, FIRST_WEEKLY)
+    shutil.copytree(weekly_catalog.parent, tmp_path / "weekly" / FIRST_WEEKLY)
+    broken = tmp_path / "weekly" / FIRST_WEEKLY / weekly_catalog.name
+    flat_files(broken)[0].unlink()
+
+    with pytest.raises(ValueError, match="rows, but"):
+        copy_to_daily(broken, tmp_path / "daily")
 
 
 def test_weekly_runs_once_a_day(config):
@@ -224,7 +235,8 @@ def test_weekly_skips_while_format_change_flagged(config, monkeypatch):
 
     assert run_weekly(config, FIRST_WEEKLY) is None
 
-    assert collection_versions(collections_dir(config.paths)) == {ADOPTED}
+    assert collection_versions(config.paths.daily_dir) == {ADOPTED}
+    assert not config.paths.weekly_dir.exists()
     [(subject, body)] = emails
     assert "weekly: skipped, format-change flag set since" in subject
     assert DAILY_RUN in body

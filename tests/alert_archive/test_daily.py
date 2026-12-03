@@ -3,6 +3,7 @@ import lsdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from alert_archive.collection import current_catalog_dir
 from alert_archive.daily import run as daily
 from alert_archive.daily.increment import leaf_files
 from alert_archive.daily.run import DailyPipeline, check_formats, find_new_chunks, main
@@ -48,16 +49,16 @@ def test_daily_ingests_new_chunks(v2_config, landing, new_alerts, tmp_path, emai
     """New alerts land as <run_id>.parquet files next to the baseline's, and the metadata counts them."""
     pq.write_table(new_alerts, landing / NEW_CHUNK)
     record = run_daily(v2_config, tmp_path)
-    working = v2_config.paths.working_dir
+    catalog_dir = current_catalog_dir(v2_config.paths)
 
     assert record.chunks == [NEW_CHUNK]
     assert record.num_rows == 4
     assert record.schema_id_counts == {1100: 4}
-    run_files = [p for files in leaf_files(working).values() for p in files if p.name == record.file_name]
+    run_files = [p for files in leaf_files(catalog_dir).values() for p in files if p.name == record.file_name]
     assert sum(pq.read_metadata(p).num_rows for p in run_files) == 4
 
-    assert hats.read_hats(working).catalog_info.total_rows == 16
-    df = lsdb.open_catalog(working).compute()
+    assert hats.read_hats(catalog_dir).catalog_info.total_rows == 16
+    df = lsdb.open_catalog(catalog_dir).compute()
     assert len(df) == 16
     assert df["diaSourceId"].is_unique
 
@@ -71,11 +72,11 @@ def test_daily_ingests_new_chunks(v2_config, landing, new_alerts, tmp_path, emai
 
 def test_daily_nothing_new_is_logged(v2_config, landing, tmp_path, emails):
     """A run with no new chunks writes nothing but is still logged and emailed."""
-    before = hats.read_hats(v2_config.paths.working_dir).catalog_info.total_rows
+    before = hats.read_hats(current_catalog_dir(v2_config.paths)).catalog_info.total_rows
     record = run_daily(v2_config, tmp_path)
     assert record.chunks == [] and record.num_rows == 0 and record.file_name is None
     assert PipelineState(v2_config.paths.state_dir).runs()[-1] == record
-    assert hats.read_hats(v2_config.paths.working_dir).catalog_info.total_rows == before
+    assert hats.read_hats(current_catalog_dir(v2_config.paths)).catalog_info.total_rows == before
     assert len(emails) == 1
 
 
@@ -105,8 +106,8 @@ def test_daily_stops_on_format_change(v2_config, landing, new_alerts, tmp_path, 
     pq.write_table(new_alerts, landing / NEW_CHUNK)
     changed = new_alerts.append_column("newField", pa.array([1.0] * len(new_alerts)))
     pq.write_table(changed, landing / "313630__00000000-00000004.parquet")
-    working = v2_config.paths.working_dir
-    files_before = leaf_files(working)
+    catalog_dir = current_catalog_dir(v2_config.paths)
+    files_before = leaf_files(catalog_dir)
 
     assert run_daily(v2_config, tmp_path) is None
     state = PipelineState(v2_config.paths.state_dir)
@@ -115,7 +116,7 @@ def test_daily_stops_on_format_change(v2_config, landing, new_alerts, tmp_path, 
     expected = {"dropped": ["newField"], "unknown_schema_ids": [None]}
     assert flag["runs"][0]["details"] == {"313630__00000000-00000004.parquet": expected}
     assert len(state.runs()) == 1
-    assert leaf_files(working) == files_before
+    assert leaf_files(catalog_dir) == files_before
     assert "FORMAT CHANGE" in emails[0][1]
 
     # While flagged, later runs do nothing but email.
@@ -172,9 +173,9 @@ def test_daily_ingests_1102_without_new_fields(v2_config, landing, new_alerts, t
     assert record.chunks == [NEW_CHUNK]
     assert record.schema_id_counts == {1102: len(new_alerts)}
 
-    working = v2_config.paths.working_dir
-    catalog_schema = pq.read_schema(working / "dataset" / "_common_metadata")
-    for path in (p for files in leaf_files(working).values() for p in files if p.stem == record.run_id):
+    catalog_dir = current_catalog_dir(v2_config.paths)
+    catalog_schema = pq.read_schema(catalog_dir / "dataset" / "_common_metadata")
+    for path in (p for files in leaf_files(catalog_dir).values() for p in files if p.stem == record.run_id):
         schema = pq.ParquetFile(path).schema_arrow
         assert schema.remove_metadata().equals(catalog_schema.remove_metadata())
         assert "templateMjdMin" not in schema.field("diaSource").type.names
@@ -183,8 +184,8 @@ def test_daily_ingests_1102_without_new_fields(v2_config, landing, new_alerts, t
 
 def test_daily_removes_orphans(v2_config, landing, tmp_path):
     """Files left by a crashed run are deleted before ingesting."""
-    working = v2_config.paths.working_dir
-    pixel_dir = next(iter(leaf_files(working).values()))[0].parent
+    catalog_dir = current_catalog_dir(v2_config.paths)
+    pixel_dir = next(iter(leaf_files(catalog_dir).values()))[0].parent
     orphan = pixel_dir / "29991231T000000Z.parquet"
     orphan.write_bytes(b"left by a crashed run")
     run_daily(v2_config, tmp_path, email=False)

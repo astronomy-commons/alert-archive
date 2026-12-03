@@ -90,23 +90,13 @@ def adopt_working(paths: PathConfig, version: str | None = None) -> Path:
     return catalog_dir
 
 
-def default_catalog(paths: PathConfig) -> str:
-    """The catalog the root points into, or the weekly one if it has no pointer yet.
-
-    The root stays on its catalog until ``alert-archive set-default`` moves it.
-    """
-    collection_dir = paths.collections_dir
-    if not (collection_dir / "collection.properties").exists():
-        return "weekly"
-    return CollectionProperties.read_from_dir(collection_dir).hats_primary_table_url.split("/")[0]
-
-
 def set_current_version(paths: PathConfig, version: str):
     """Point the daily tree, then the weekly tree, then the root at a version that's complete in both trees.
 
-    The root stays on the catalog it points into.
+    The root stays on the catalog it points into, until ``alert-archive set-default``
+    moves it. With no pointer yet, it starts on the weekly one.
     """
-    catalog = default_catalog(paths)
+    catalog = _points_into(paths.collections_dir) or "weekly"
     for tree in (paths.daily_dir, paths.weekly_dir):
         _point_at(tree, tree / version)
     _point_at(paths.collections_dir, paths.collections_dir / catalog / version)
@@ -124,10 +114,20 @@ def set_default_catalog(paths: PathConfig, catalog: str):
     """
     tree = paths.collections_dir / catalog
     with PipelineState(paths.state_dir).lock("set-default"):
-        if not (tree / "collection.properties").exists():
+        version = _points_into(tree)
+        if version is None:
             raise FileNotFoundError(f"{tree} has no current version yet")
-        version = CollectionProperties.read_from_dir(tree).hats_primary_table_url.split("/")[0]
         _point_at(paths.collections_dir, tree / version)
+
+
+def _points_into(collection_dir: Path) -> str | None:
+    """The directory ``collection_dir``'s pointer points into, or None if it has no pointer.
+
+    That's the current version for a tree, and ``daily`` or ``weekly`` for the root.
+    """
+    if not (collection_dir / "collection.properties").exists():
+        return None
+    return CollectionProperties.read_from_dir(collection_dir).hats_primary_table_url.split("/")[0]
 
 
 def _point_at(collection_dir: Path, version_dir: Path):

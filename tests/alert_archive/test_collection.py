@@ -2,10 +2,10 @@ import pytest
 from alert_archive.collection import (
     adopt_working,
     collection_versions,
-    collections_dir,
     current_catalog_dir,
     remove_versions,
     set_current_version,
+    set_default_catalog,
 )
 from alert_archive.config import PathConfig
 from alert_archive.state import LockHeldError, PipelineState
@@ -26,6 +26,24 @@ def write_version(collection_dir, version):
     properties.to_properties_file(collection_dir / version)
 
 
+def write_both(paths, version):
+    """Write a version into both trees, as the weekly re-import does."""
+    for tree in (paths.daily_dir, paths.weekly_dir):
+        write_version(tree, version)
+
+
+def assert_points_at(collection_dir, prefix):
+    """Check a pointer names the version at ``prefix`` (relative to it), margin and index included."""
+    properties = CollectionProperties.read_from_dir(collection_dir)
+    version = prefix.rsplit("/", 1)[-1]
+    name = f"{prefix}/rubin_alert_archive_{version}"
+    assert properties.name == "rubin_alert_archive"
+    assert properties.hats_primary_table_url == name
+    assert properties.all_margins == [f"{name}_10arcs"]
+    assert properties.default_margin == f"{name}_10arcs"
+    assert properties.all_indexes == {"diaSourceId": f"{name}_diaSourceId"}
+
+
 def test_collection_versions(tmp_path):
     """Only the directories named by a date are versions."""
     for name in ["20261101", "20261102", "notes", "old_20261101", "20261107T090000Z"]:
@@ -36,32 +54,69 @@ def test_collection_versions(tmp_path):
 
 
 def test_set_current_version(tmp_path):
-    """The top-level collection.properties identifies the current version."""
-    collection = tmp_path / "collections"
-    write_version(collection, "20261102")
-    write_version(collection, "20261109")
+    """Each tree points at its copy of the version, and the root at the weekly tree's."""
+    paths = PathConfig(root=tmp_path)
+    write_both(paths, "20261102")
+    write_both(paths, "20261109")
 
-    set_current_version(collection, "20261109")
+    set_current_version(paths, "20261109")
 
-    properties = CollectionProperties.read_from_dir(collection)
-    name = "20261109/rubin_alert_archive_20261109"
-    assert properties.name == "rubin_alert_archive"
-    assert properties.hats_primary_table_url == name
-    assert properties.all_margins == [f"{name}_10arcs"]
-    assert properties.default_margin == f"{name}_10arcs"
-    assert properties.all_indexes == {"diaSourceId": f"{name}_diaSourceId"}
+    assert_points_at(paths.daily_dir, "20261109")
+    assert_points_at(paths.weekly_dir, "20261109")
+    assert_points_at(paths.collections_dir, "weekly/20261109")
+
+
+def test_root_keeps_its_catalog(tmp_path):
+    """Once the root is moved to the daily catalog, the next versions keep it there."""
+    paths = PathConfig(root=tmp_path)
+    paths.state_dir.mkdir()
+    write_both(paths, "20261102")
+    set_current_version(paths, "20261102")
+
+    set_default_catalog(paths, "daily")
+    assert_points_at(paths.collections_dir, "daily/20261102")
+    write_both(paths, "20261109")
+    set_current_version(paths, "20261109")
+
+    assert_points_at(paths.collections_dir, "daily/20261109")
+
+
+def test_set_default_catalog_needs_a_version(tmp_path):
+    """The root can't point into a tree with no current version yet."""
+    paths = PathConfig(root=tmp_path)
+    paths.state_dir.mkdir()
+
+    with pytest.raises(FileNotFoundError, match="no current version"):
+        set_default_catalog(paths, "weekly")
+
+    assert not (paths.collections_dir / "collection.properties").exists()
+
+
+def test_set_default_catalog_waits_for_the_lock(tmp_path):
+    """The root isn't repointed while a job, e.g. the weekly run, holds the lock."""
+    paths = PathConfig(root=tmp_path)
+    paths.state_dir.mkdir()
+    write_both(paths, "20261102")
+    set_current_version(paths, "20261102")
+    root = (paths.collections_dir / "collection.properties").read_bytes()
+
+    with PipelineState(paths.state_dir).lock("weekly"):
+        with pytest.raises(LockHeldError):
+            set_default_catalog(paths, "daily")
+
+    assert (paths.collections_dir / "collection.properties").read_bytes() == root
 
 
 def test_current_catalog_dir(tmp_path):
-    """The current catalog is the main catalog of the version collection.properties points at."""
+    """The current catalog is the main catalog of the version the daily tree points at."""
     paths = PathConfig(root=tmp_path)
-    write_version(collections_dir(paths), "20261107")
+    write_both(paths, "20261107")
     with pytest.raises(FileNotFoundError, match="no current version"):
         current_catalog_dir(paths)
 
-    set_current_version(collections_dir(paths), "20261107")
+    set_current_version(paths, "20261107")
 
-    expected = tmp_path / "collections" / "20261107" / "rubin_alert_archive_20261107"
+    expected = tmp_path / "collections" / "daily" / "20261107" / "rubin_alert_archive_20261107"
     assert current_catalog_dir(paths) == expected
 
 
@@ -76,17 +131,20 @@ def paths(tmp_path):
 
 
 def test_adopt_working(paths):
-    """working/ is moved, as is, into the collection's first version, which becomes current."""
+    """working/ is moved, as is, into the daily tree's first version, which becomes current.
+    The weekly tree and the root wait for the first re-import."""
     catalog_dir = adopt_working(paths, "20261101")
 
-    assert catalog_dir == collections_dir(paths) / "20261101" / "rubin_alert_archive_20261101"
+    assert catalog_dir == paths.daily_dir / "20261101" / "rubin_alert_archive_20261101"
     assert not paths.working_dir.exists()
     assert (catalog_dir / "hats.properties").read_text() == "catalog_name=rubin_alert_archive\n"
     assert current_catalog_dir(paths) == catalog_dir
+    assert not paths.weekly_dir.exists()
+    assert not (paths.collections_dir / "collection.properties").exists()
 
 
 def test_adopt_working_only_once(paths):
-    """A collection that already has a current version is never replaced."""
+    """A daily tree that already has a current version is never replaced."""
     adopt_working(paths, "20261101")
     (paths.working_dir / "dataset").mkdir(parents=True)
 
@@ -94,7 +152,7 @@ def test_adopt_working_only_once(paths):
         adopt_working(paths, "20261102")
 
     assert paths.working_dir.exists()
-    assert collection_versions(collections_dir(paths)) == {"20261101"}
+    assert collection_versions(paths.daily_dir) == {"20261101"}
 
 
 def test_adopt_working_waits_for_the_lock(paths):
@@ -104,7 +162,7 @@ def test_adopt_working_waits_for_the_lock(paths):
             adopt_working(paths, "20261101")
 
     assert paths.working_dir.exists()
-    assert not collections_dir(paths).exists()
+    assert not paths.collections_dir.exists()
 
 
 def test_remove_versions(tmp_path):
