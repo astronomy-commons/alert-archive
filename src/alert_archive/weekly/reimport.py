@@ -14,6 +14,7 @@ from pathlib import Path
 import hats
 from dask.distributed import Client
 from hats.catalog import TableProperties
+from hats.pixel_math.spatial_index import SPATIAL_INDEX_COLUMN, SPATIAL_INDEX_ORDER
 from hats_import import CollectionArguments, ImportArguments, pipeline_with_client
 
 from ..baseline import CATALOG_NAME
@@ -54,6 +55,11 @@ def build_version(
         collection_dir / version,
         output_artifact_name=name,
         npix_suffix=".parquet",
+        # Needed until hats-import#764 is not released.
+        addl_hats_properties={
+            "hats_col_healpix": SPATIAL_INDEX_COLUMN,
+            "hats_col_healpix_order": SPATIAL_INDEX_ORDER,
+        },
         pixel_threshold=import_config.pixel_threshold,
         resume=False,
         simple_progress_bar=import_config.simple_progress_bar,
