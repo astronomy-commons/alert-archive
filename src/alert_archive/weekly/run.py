@@ -97,7 +97,7 @@ class WeeklyPipeline(Pipeline):
             catalog_dir = build_version(
                 client, source_dir, paths.weekly_dir, version, self.config.import_config
             )
-            copy_to_daily(paths.weekly_dir / version, paths.daily_dir)
+            copy_to_daily(catalog_dir, paths.daily_dir)
 
             state._mark_consolidated(r.run_id for r in runs if not r.consolidated)
             set_current_version(paths, version)

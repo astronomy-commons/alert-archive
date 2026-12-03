@@ -13,7 +13,7 @@ from pathlib import Path
 
 import hats
 from dask.distributed import Client
-from hats.catalog.dataset.collection_properties import CollectionProperties
+from hats.catalog import TableProperties
 from hats_import import CollectionArguments, ImportArguments, pipeline_with_client
 
 from ..baseline import CATALOG_NAME
@@ -86,30 +86,33 @@ def build_version(
     return catalog_dir
 
 
-def copy_to_daily(weekly_version_dir: Path, daily_tree: Path):
-    """Copy a weekly version into the daily tree, moving each ``Npix=N.parquet`` to ``Npix=N/Npix=N.parquet``.
+def copy_to_daily(weekly_catalog_dir: Path, daily_tree: Path):
+    """Copy the weekly catalog's version into the daily tree, with the main catalog in leaf directories.
 
     Raises
     ------
     ValueError
-        If the copy doesn't have as many rows as the weekly main catalog.
+        If the daily catalog doesn't have as many rows as the weekly one.
     """
-    daily_version_dir = daily_tree / weekly_version_dir.name
-    logger.info("Copying %s to %s...", weekly_version_dir, daily_version_dir)
-    shutil.copytree(weekly_version_dir, daily_version_dir)
+    weekly_version_dir = weekly_catalog_dir.parent
+    daily_catalog_dir = daily_tree / weekly_version_dir.name / weekly_catalog_dir.name
+    logger.info("Copying %s to %s...", weekly_version_dir, daily_catalog_dir.parent)
+    shutil.copytree(weekly_version_dir, daily_catalog_dir.parent)
 
-    name = CollectionProperties.read_from_dir(weekly_version_dir).hats_primary_table_url
-    weekly_info = hats.read_hats(weekly_version_dir / name).catalog_info
-    daily_catalog_dir = daily_version_dir / name
-    for path in sorted((daily_catalog_dir / "dataset").glob("Norder=*/Dir=*/Npix=*.parquet")):
-        leaf_dir = path.with_suffix("")  # Npix=N
-        leaf_dir.mkdir()
-        path.rename(leaf_dir / path.name)
-    weekly_info.copy_and_update(npix_suffix="/").to_properties_file(daily_catalog_dir)
+    _move_into_leaf_dirs(daily_catalog_dir)
     update_metadata(hats.read_hats(daily_catalog_dir))
 
     rows = hats.read_hats(daily_catalog_dir).catalog_info.total_rows
-    if rows != weekly_info.total_rows:
-        raise ValueError(
-            f"{daily_catalog_dir} has {rows} rows, but the weekly one has {weekly_info.total_rows}"
-        )
+    expected = hats.read_hats(weekly_catalog_dir).catalog_info.total_rows
+    if rows != expected:
+        raise ValueError(f"{daily_catalog_dir} has {rows} rows, but the weekly catalog has {expected}")
+
+
+def _move_into_leaf_dirs(catalog_dir: Path):
+    """Move each ``Npix=N.parquet`` to ``Npix=N/Npix=N.parquet``, where the daily runs add their files."""
+    for path in sorted((catalog_dir / "dataset").glob("Norder=*/Dir=*/Npix=*.parquet")):
+        leaf_dir = path.with_suffix("")
+        leaf_dir.mkdir()
+        path.rename(leaf_dir / path.name)
+    properties = TableProperties.read_from_dir(catalog_dir)
+    properties.copy_and_update(npix_suffix="/").to_properties_file(catalog_dir)
