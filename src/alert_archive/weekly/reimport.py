@@ -98,16 +98,18 @@ def copy_to_daily(weekly_version_dir: Path, daily_tree: Path):
     logger.info("Copying %s to %s...", weekly_version_dir, daily_version_dir)
     shutil.copytree(weekly_version_dir, daily_version_dir)
 
-    main_catalog = CollectionProperties.read_from_dir(daily_version_dir).hats_primary_table_url
-    weekly_info = hats.read_hats(weekly_version_dir / main_catalog).catalog_info
-    catalog_dir = daily_version_dir / main_catalog
-    for path in sorted((catalog_dir / "dataset").glob("Norder=*/Dir=*/Npix=*.parquet")):
+    name = CollectionProperties.read_from_dir(weekly_version_dir).hats_primary_table_url
+    weekly_info = hats.read_hats(weekly_version_dir / name).catalog_info
+    daily_catalog_dir = daily_version_dir / name
+    for path in sorted((daily_catalog_dir / "dataset").glob("Norder=*/Dir=*/Npix=*.parquet")):
         leaf_dir = path.with_suffix("")  # Npix=N
         leaf_dir.mkdir()
         path.rename(leaf_dir / path.name)
-    weekly_info.copy_and_update(npix_suffix="/").to_properties_file(catalog_dir)
-    update_metadata(hats.read_hats(catalog_dir))
+    weekly_info.copy_and_update(npix_suffix="/").to_properties_file(daily_catalog_dir)
+    update_metadata(hats.read_hats(daily_catalog_dir))
 
-    rows = hats.read_hats(catalog_dir).catalog_info.total_rows
+    rows = hats.read_hats(daily_catalog_dir).catalog_info.total_rows
     if rows != weekly_info.total_rows:
-        raise ValueError(f"{catalog_dir} has {rows} rows, but the weekly one has {weekly_info.total_rows}")
+        raise ValueError(
+            f"{daily_catalog_dir} has {rows} rows, but the weekly one has {weekly_info.total_rows}"
+        )
