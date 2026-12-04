@@ -40,7 +40,7 @@ class PathConfig:
         rubin_alert_archive_v2/
         ├── landing/       parquet chunks waiting to be ingested
         ├── state/         ingested log, format-change flag, lock
-        └── collections/   HATS collection; the daily runs write to its current version
+        └── collections/   HATS collections: daily/, which the daily runs write to, and weekly/
 
     Attributes
     ----------
@@ -75,6 +75,21 @@ class PathConfig:
     def working_dir(self) -> Path:
         """The baseline's HATS catalog, until it's moved into ``collections/``."""
         return self.root / "working"
+
+    @property
+    def collections_dir(self) -> Path:
+        """The collections users read and the pipeline maintains."""
+        return self.root / "collections"
+
+    @property
+    def daily_dir(self) -> Path:
+        """The daily catalog's versions. Over HTTP, only hats >= 0.12.0 reads it."""
+        return self.collections_dir / "daily"
+
+    @property
+    def weekly_dir(self) -> Path:
+        """The weekly catalog's versions, which any recent lsdb reads."""
+        return self.collections_dir / "weekly"
 
     def __post_init__(self):
         """Ensure paths are Path objects"""
