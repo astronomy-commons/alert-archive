@@ -4,23 +4,19 @@ Problems we know about and haven't fixed yet.
 
 ## The catalog
 
-**Pixels grow without splitting.** A daily run adds alerts to the catalog's
+**Pixels grow without splitting.** A daily run adds alerts to the daily catalog's
 existing pixels and never splits one, so busy pixels keep growing (the largest
 has over two million rows). Queries touching them get slower and use more
 memory until the next weekly re-import repartitions the catalog.
 
-**The margin catalog and `diaSourceId` index lag behind.** The weekly re-import
-builds them, so they miss the alerts added since: crossmatches can miss pairs
+**The daily catalog's margin and `diaSourceId` index lag behind.** The weekly
+re-import builds them, so they miss the alerts added since: crossmatches can miss pairs
 that straddle a pixel boundary, and an ID lookup doesn't find those alerts.
 
-**Readers can see a run in progress.** Users read the current version while daily runs
-write to it. During a run, a query can see some of the run's files but not
+**Readers can see a run in progress.** Users of the daily catalog read its current
+version while daily runs write to it. During a run, a query can see some of the run's files but not
 others, or metadata that doesn't match the files yet. We accepted this to keep
 the pipeline simple. Snapshots would fix it if it ever causes real problems.
-
-**The daily run still writes to `working/`.** It has to write to
-{py:func}`alert_archive.collection.current_catalog_dir` instead, starting when
-`working/` is moved into `collections/` (see [Runbook](runbook.md)).
 
 ## The converter
 

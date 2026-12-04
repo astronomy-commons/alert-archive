@@ -30,7 +30,7 @@ set -o pipefail
 umask 0002
 export PYTHONDONTWRITEBYTECODE=1
 
-# The benchmarks read the working catalog, which the daily pipeline run
+# The benchmarks read the daily catalog, which the daily pipeline run
 # updates in place, writing new files into it as it goes. Reading it mid-run
 # could hit a half-written file, or see the data change between timed rounds.
 # The daily run holds this lock file while it runs, so if it's there, skip the

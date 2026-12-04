@@ -401,12 +401,13 @@ Things this means for interpreting results:
 - **The Dask cluster is shared across tests** in a session, so a test can
   benefit from data an earlier test already read.
 - **The catalog grows every day.** The benchmarks read the daily-updated
-  `rubin_alert_archive_v2/working` catalog, so timings change with the data
-  as well as the code. Until November 2026 they read the frozen
+  `rubin_alert_archive_v2/collections/daily` catalog, so timings change with the data
+  as well as the code. Each weekly re-import repartitions it, so timings can
+  also jump from week to week. Until November 2026 they read the frozen
   `rubin_alert_archive` catalog, which has fewer rows and smaller partitions,
   so results from before and after the switch aren't comparable.
 - **Don't run them during a daily pipeline run.** The daily run adds files to
-  `working/` as it goes, so a benchmark running at the same time can read a
+  the daily catalog as it goes, so a benchmark running at the same time can read a
   half-written file or see different data from one round to the next.
 
 ## Known issues
