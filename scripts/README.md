@@ -4,21 +4,20 @@ Slurm jobs for running the pipeline on S3DF. The code they run lives in the
 `alert_archive` package.
 
 - `convert_from_avro.sbatch`: converts the new raw alerts to parquet, nightly.
-- `daily.sbatch`: ingests the new parquet chunks into the working catalog, nightly.
+- `daily.sbatch`: ingests the new parquet chunks into the daily catalog, nightly.
 - `submit_daily.sh`: cron entry point for `daily.sbatch`; runs it from a clone of `main`.
-- `weekly.sbatch`: re-imports the catalog as a new version of `collections/`, weekly.
+- `weekly.sbatch`: re-imports the daily catalog as a new version in `collections/weekly/` and `collections/daily/`.
 
 ## Schedule
 
-Times are Pacific. Each job runs from its owner's crontab on `sdfcron001`. The
-weekly time is the one planned in `weekly.sbatch`; it's started by hand for now.
+Times are Pacific. Each job runs from its owner's crontab on `sdfcron001`.
 
 | Time | Job | Owner | Reads | Writes |
 |---|---|---|---|---|
 | 04:00 | `convert_from_avro.sbatch` | Sandro | raw Avro alerts | `landing/` |
-| 05:07 | `submit_daily.sh` → `daily.sbatch` | Olivia | `landing/` | `working/` catalog, `state/` |
-| 06:17 | nightly benchmarks (`benchmarks/nightly/`) | Olivia | `working/` catalog | benchmark results |
-| Sat 08:00 (not scheduled yet) | `weekly.sbatch` | Sandro | current version | new version of `collections/` |
+| 05:07 | `submit_daily.sh` → `daily.sbatch` | Olivia | `landing/` | daily catalog, `state/` |
+| 06:17 | nightly benchmarks (`benchmarks/nightly/`) | Olivia | daily catalog | benchmark results |
+| Sat 08:00 | `weekly.sbatch` | Sandro | daily catalog | new version in `collections/weekly/` and `collections/daily/` |
 
 The daily run sits between the converter and the benchmarks:
 

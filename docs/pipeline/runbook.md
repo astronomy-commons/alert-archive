@@ -84,35 +84,49 @@ until someone renames or removes it. For a chunk whose footer can't be read,
 the file is probably damaged or still being written: ask whoever runs the
 converter to rewrite it. The next run picks it up.
 
-## Moving `working/` into `collections/` (once)
+## Migrate `working/` to the new `collections/` layout
 
-The catalog the baseline and replay built, `working/`, becomes the collection's
-first version, without a margin or index until the next weekly re-import. Daily
-runs fail between the two steps, so do both before the next one:
+The catalog the baseline and replay built, `working/`, becomes the daily
+catalog's first version, `adopted`. Right after merging the new layout, before
+the next daily run (05:07), move it and run the first weekly re-import:
 
-1. Switch the daily run to write to
-   {py:func}`alert_archive.collection.current_catalog_dir` instead of `working/`
-   (see [Known issues](known_issues.md)).
-2. Move `working/` in and repoint the symlink:
-
-   ```bash
-   python -c "
-   from alert_archive.collection import adopt_working
-   from alert_archive.config import PathConfig
-   print(adopt_working(PathConfig(root='$ROOT')))
-   "
-   ln -sfn $ROOT/collections /sdf/data/rubin/cosmicdata/lsdb/rubin_alert_archive
-   ```
+```bash
+python -c "
+from alert_archive.collection import adopt_working
+from alert_archive.config import PathConfig
+print(adopt_working(PathConfig(root='$ROOT'), 'adopted'))
+"
+sbatch scripts/weekly.sbatch
+```
 
 `adopt_working` takes the pipeline lock, so it fails rather than move `working/`
-under a running job, and it refuses to run if the collection already has a version.
+under a running job, and it refuses to run if the daily catalog already has a version.
+
+Once the re-import has succeeded, point the symlink at `collections/` and delete
+the adopted version, since it's no longer needed:
+
+```bash
+ln -sfn $ROOT/collections /sdf/data/rubin/cosmicdata/lsdb/rubin_alert_archive
+rm -rf $ROOT/collections/daily/adopted
+```
+
+## Pointing users at the daily or the weekly catalog
+
+The root of `collections/`, which the public URL and the USDF path open, points
+at the weekly catalog. To point it at the daily catalog, or back:
+
+```bash
+alert-archive set-default daily    # or weekly
+```
+
+Later re-imports keep it on that catalog.
 
 ## The weekly re-import failed
 
 Slurm emails you, and the job's log, `alert-archive-weekly.log` in the directory
-it was submitted from, says why. Users see no change in this case: 
-`collections/collection.properties` still points at the previous version. Fix the
-cause and run it again:
+it was submitted from, says why. Users see no change in this case: every
+`collection.properties` still points at the previous version. Fix the cause and
+run it again:
 
 ```bash
 sbatch scripts/weekly.sbatch
