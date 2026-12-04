@@ -55,7 +55,7 @@ def build_version(
         collection_dir / version,
         output_artifact_name=name,
         npix_suffix=".parquet",
-        # Needed until hats-import#764 is not released.
+        # Needed until hats-import#764 is released.
         addl_hats_properties={
             "hats_col_healpix": SPATIAL_INDEX_COLUMN,
             "hats_col_healpix_order": SPATIAL_INDEX_ORDER,
