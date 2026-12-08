@@ -69,6 +69,10 @@ landing/
   they lack. The cutouts, `ssSource` and `mpc_orbits` are left out.
 - **A chunk is written whole or not at all.** If any of its files fails to
   decode, nothing is written, and the log lists the files that failed.
+- **Memory holds one batch, not the whole chunk.** A chunk is decoded and
+  written 5,000 alerts at a time (`BATCH_SIZE`), one row group each. Decoded
+  alerts with long histories take about 1 MiB each, so a batch needs a few GiB,
+  where a whole chunk could need tens.
 - **A subdirectory goes into the manifest once all its chunks are written**,
   and is never looked at again. Until then, each run tries it again, with the
   same files (from `chunk_lists/`), skipping the chunks already written.

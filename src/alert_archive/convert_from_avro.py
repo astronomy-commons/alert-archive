@@ -48,6 +48,11 @@ manifest yet. Its chunks are slices of that list."""
 CHUNK_SIZE = 50_000
 """Alerts per chunk. A subdirectory's last chunk holds the rest."""
 
+BATCH_SIZE = 5_000
+"""Alerts decoded and written at a time, as one row group of their chunk. Memory holds
+one batch, not the whole chunk: decoded alerts with long histories take about 1 MiB
+each, so a whole chunk of them would need tens of GiB."""
+
 THREADS = 64
 """Files decoded at once. Most of the time goes to opening each file on the shared
 filesystem, so many are opened at once."""
@@ -222,11 +227,13 @@ class ChunkResult:
     """Time taken to convert the chunk."""
 
 
-def convert_chunk(paths, out_path, threads: int = THREADS) -> ChunkResult:
+def convert_chunk(paths, out_path, threads: int = THREADS, batch_size: int = BATCH_SIZE) -> ChunkResult:
     """Convert alert files to one parquet file, unless it exists already.
 
-    The chunk is written whole or not at all: if any file fails to decode,
-    nothing is written.
+    The alerts are decoded and written ``batch_size`` at a time, one row group
+    each, so memory holds one batch rather than the whole chunk. The chunk is
+    still written whole or not at all: it goes to a temporary file, renamed
+    once complete, and if any file fails to decode, nothing is written.
 
     Parameters
     ----------
@@ -236,6 +243,8 @@ def convert_chunk(paths, out_path, threads: int = THREADS) -> ChunkResult:
         Parquet file to write.
     threads : int
         Files decoded at once.
+    batch_size : int
+        Alerts decoded and written at a time.
 
     Returns
     -------
@@ -247,30 +256,31 @@ def convert_chunk(paths, out_path, threads: int = THREADS) -> ChunkResult:
         return ChunkResult(out_path.name, len(paths), "exists")
 
     start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=threads) as pool:
-        decoded = list(pool.map(_try_decode, paths))
-    errors = [d for d in decoded if isinstance(d, str)]
-    if errors:
-        return ChunkResult(out_path.name, len(paths), "failed", errors)
-
-    _write_parquet_atomic(pa.Table.from_pylist(decoded, schema=target_schema()), out_path)
-    return ChunkResult(out_path.name, len(paths), "written", seconds=time.monotonic() - start)
-
-
-def _write_parquet_atomic(table: pa.Table, path: Path):
-    """Write a parquet file under a temporary name, sync it to disk, then rename it.
-
-    So a file under its final name is always complete, even after a crash.
-    """
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    errors = []
+    # Written under a temporary name, synced to disk, then renamed, so a file
+    # under its final name is always complete, even after a crash.
+    tmp = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    for stale in out_path.parent.glob(f".{out_path.name}.*.tmp"):
+        stale.unlink()  # partly written by a run that was killed; up to a few GB
     try:
-        with open(tmp, "wb") as f:
-            pq.write_table(table, f)
+        with ThreadPoolExecutor(max_workers=threads) as pool, open(tmp, "wb") as f:
+            with pq.ParquetWriter(f, target_schema()) as writer:
+                for i in range(0, len(paths), batch_size):
+                    decoded = list(pool.map(_try_decode, paths[i : i + batch_size]))
+                    errors += [d for d in decoded if isinstance(d, str)]
+                    # After a failure nothing more is written, but the rest is still
+                    # decoded, so the result lists every file that fails.
+                    if not errors:
+                        writer.write_table(pa.Table.from_pylist(decoded, schema=target_schema()))
+                    del decoded  # or it's still in memory while the next batch is decoded
+            if errors:
+                return ChunkResult(out_path.name, len(paths), "failed", errors)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        os.replace(tmp, out_path)
     finally:
         tmp.unlink(missing_ok=True)
+    return ChunkResult(out_path.name, len(paths), "written", seconds=time.monotonic() - start)
 
 
 def _try_decode(path) -> dict | str:

@@ -9,6 +9,7 @@
 #SBATCH --qos=preemptable
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=4
+#SBATCH --mem=64G
 #SBATCH --time=01:00:00
 #SBATCH --output=%x.log
 #SBATCH --open-mode=append
@@ -23,6 +24,8 @@ echo "=== $(date) job $SLURM_JOB_ID: $OUT_DIR ==="
 
 export SHELL=/bin/bash
 export PYTHONUNBUFFERED=1
+CP=/sdf/group/rubin/sw/conda/envs/lsst-scipipe-14.1.0
+export LD_LIBRARY_PATH=$CP/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 source /sdf/group/rubin/sw/loadLSST.sh
 setup lsst_distrib
