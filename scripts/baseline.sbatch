@@ -8,7 +8,7 @@
 #
 #   sbatch --mail-user=<you@example.org> scripts/baseline.sbatch
 #
-# The log, alert-archive-baseline-<jobid>.log, lands in the repo root
+# The log, alert-archive-baseline-<jobid>.log, lands in logs/
 # (*.log is gitignored). It starts with the branch and commit that ran.
 #
 # The baseline refuses to run if working/ exists or state/ingested.jsonl
@@ -29,7 +29,7 @@
 #SBATCH --mem=0
 #SBATCH --time=04:00:00
 #SBATCH --mail-type=END,FAIL,TIME_LIMIT
-#SBATCH --output=%x-%j.log
+#SBATCH --output=logs/%x-%j.log
 
 set -eo pipefail
 export SHELL=/bin/bash  # loadLSST.sh rejects the /bin/sh that a cron-launched sbatch passes on
