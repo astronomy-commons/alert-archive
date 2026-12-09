@@ -67,10 +67,10 @@ one-hour limit. Jobs on that account are preemptable: Slurm can cancel them at
 any time to make room for higher-priority work. A cancelled run leaves its lock
 behind, and the next run takes it over (see [Runbook](runbook.md)).
 
-Its log is `alert-archive-daily-<jobid>.log`, in the repo root. Follow it with:
+Its log is `alert-archive-daily-<jobid>.log`, in the repo's `logs/`. Follow it with:
 
 ```bash
-tail -F alert-archive-daily-<jobid>.log
+tail -F logs/alert-archive-daily-<jobid>.log
 ```
 
 :::{note}

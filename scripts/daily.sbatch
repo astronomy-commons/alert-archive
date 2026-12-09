@@ -16,7 +16,7 @@
 #
 #   sbatch --mail-user=<you@example.org> scripts/daily.sbatch
 #
-# The log, alert-archive-daily-<jobid>.log, then lands in the repo root. The
+# The log, alert-archive-daily-<jobid>.log, then lands in logs/. The
 # run sends its own summary email, even when there's nothing new or it fails.
 # If the job is killed mid-run, it leaves state/lock behind; check that nothing
 # is running, delete the lock, then resubmit. Files from the interrupted run
@@ -34,7 +34,7 @@
 #SBATCH --mem=0
 #SBATCH --time=01:00:00
 #SBATCH --mail-type=END,FAIL,TIME_LIMIT
-#SBATCH --output=%x-%j.log
+#SBATCH --output=logs/%x-%j.log
 
 set -eo pipefail
 export SHELL=/bin/bash  # loadLSST.sh rejects the /bin/sh that a cron-launched sbatch passes on
