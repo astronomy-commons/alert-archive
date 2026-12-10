@@ -8,6 +8,7 @@ Subcommands:
 
 import argparse
 import logging
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -65,7 +66,13 @@ def _parser() -> argparse.ArgumentParser:
         "--threads",
         type=int,
         default=convert_from_avro.THREADS,
-        help=f"default: {convert_from_avro.THREADS}",
+        help=f"files read at once, split across the processes; default: {convert_from_avro.THREADS}",
+    )
+    convert_cmd.add_argument(
+        "--processes",
+        type=int,
+        default=_cpus(),
+        help="processes decoding alerts; default: the Slurm job's --cpus-per-task, or this machine's CPUs",
     )
     convert_cmd.add_argument(
         "--chunk-size",
@@ -84,9 +91,20 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _cpus() -> int:
+    """CPUs this job may use: Slurm's --cpus-per-task if set, else those this process may run on.
+
+    Slurm's own number is used first: where it doesn't pin a job to its CPUs,
+    Python sees every core of the node.
+    """
+    return int(os.environ.get("SLURM_CPUS_PER_TASK") or os.process_cpu_count() or 1)
+
+
 def _convert(args) -> int:
     """Convert the new archive subdirectories. Returns 1 if a chunk failed."""
-    results = convert_from_avro.update(args.out_dir, args.archive_dir, args.threads, args.chunk_size)
+    results = convert_from_avro.update(
+        args.out_dir, args.archive_dir, args.threads, args.chunk_size, processes=args.processes
+    )
     counts = Counter(r.status for r in results)
     logger.info(
         "done: %d written, %d already converted, %d failed",

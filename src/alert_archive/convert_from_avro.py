@@ -13,11 +13,14 @@ import gzip
 import io
 import json
 import logging
+import math
+import multiprocessing
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
 import fastavro
@@ -48,14 +51,14 @@ manifest yet. Its chunks are slices of that list."""
 CHUNK_SIZE = 50_000
 """Alerts per chunk. A subdirectory's last chunk holds the rest."""
 
-BATCH_SIZE = 5_000
-"""Alerts decoded and written at a time, as one row group of their chunk. Memory holds
-one batch, not the whole chunk: decoded alerts with long histories take about 1 MiB
-each, so a whole chunk of them would need tens of GiB."""
+BATCH_SIZE = 2_000
+"""Alerts decoded at a time by each process, written as one row group of their chunk.
+Memory holds one batch per process, not the whole chunk: decoded alerts with long
+histories take about 1 MiB each, so a whole chunk of them would need tens of GiB."""
 
 THREADS = 64
-"""Files decoded at once. Most of the time goes to opening each file on the shared
-filesystem, so many are opened at once."""
+"""Files read at once, split across the processes. Opening each file on the shared
+filesystem takes a while, so many are opened at once."""
 
 MAX_LOGGED_ERRORS = 10
 """Decoding errors logged per chunk, followed by how many more there are."""
@@ -66,6 +69,7 @@ def update(
     archive_dir=ARCHIVE_DIR,
     threads: int = THREADS,
     chunk_size: int = CHUNK_SIZE,
+    processes: int = 1,
 ) -> list["ChunkResult"]:
     """Convert the archive subdirectories that aren't in the manifest yet.
 
@@ -82,9 +86,12 @@ def update(
     archive_dir : str or path-like
         The raw archive. Must match the manifest's.
     threads : int
-        Files decoded at once.
+        Files read at once, split across the processes.
     chunk_size : int
         Alerts per chunk in a new output directory. An existing one keeps its own.
+    processes : int
+        Processes decoding alerts. Decoding holds Python's GIL, so one process
+        uses about one core, however many threads it has.
 
     Returns
     -------
@@ -107,7 +114,7 @@ def update(
 
     converted = {s["subdir"] for s in manifest["subdirs"]}
     new = [d for d in list_subdirs(archive_dir) if d.name not in converted]
-    logger.info("%d new subdirectories", len(new))
+    logger.info("%d new subdirectories; decoding with %d processes", len(new), processes)
     out_dir.mkdir(parents=True, exist_ok=True)
     if not (out_dir / MANIFEST_NAME).exists():
         # Saved before anything is converted, so retries keep the chunk size even if nothing finishes now.
@@ -124,6 +131,7 @@ def update(
                 paths[chunk["start"] : chunk["end"]],
                 out_dir / chunk["out_name"],
                 threads,
+                processes=processes,
             )
             _log_result(result)
             results.append(result)
@@ -227,11 +235,14 @@ class ChunkResult:
     """Time taken to convert the chunk."""
 
 
-def convert_chunk(paths, out_path, threads: int = THREADS, batch_size: int = BATCH_SIZE) -> ChunkResult:
+def convert_chunk(
+    paths, out_path, threads: int = THREADS, batch_size: int = BATCH_SIZE, processes: int = 1
+) -> ChunkResult:
     """Convert alert files to one parquet file, unless it exists already.
 
-    The alerts are decoded and written ``batch_size`` at a time, one row group
-    each, so memory holds one batch rather than the whole chunk. The chunk is
+    The alerts are decoded in batches, one row group each, so memory holds one
+    batch per process rather than the whole chunk. With several processes, they
+    decode batches at once, and this one writes them in order. The chunk is
     still written whole or not at all: it goes to a temporary file, renamed
     once complete, and if any file fails to decode, nothing is written.
 
@@ -242,9 +253,12 @@ def convert_chunk(paths, out_path, threads: int = THREADS, batch_size: int = BAT
     out_path : str or path-like
         Parquet file to write.
     threads : int
-        Files decoded at once.
+        Files read at once, split across the processes.
     batch_size : int
-        Alerts decoded and written at a time.
+        Most alerts decoded at a time by a process. A smaller chunk is split
+        evenly across the processes, so they all have a batch.
+    processes : int
+        Processes decoding alerts. With 1, they're decoded in this process.
 
     Returns
     -------
@@ -256,31 +270,83 @@ def convert_chunk(paths, out_path, threads: int = THREADS, batch_size: int = BAT
         return ChunkResult(out_path.name, len(paths), "exists")
 
     start = time.monotonic()
-    errors = []
     # Written under a temporary name, synced to disk, then renamed, so a file
     # under its final name is always complete, even after a crash.
     tmp = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
     for stale in out_path.parent.glob(f".{out_path.name}.*.tmp"):
         stale.unlink()  # partly written by a run that was killed; up to a few GB
     try:
-        with ThreadPoolExecutor(max_workers=threads) as pool, open(tmp, "wb") as f:
-            with pq.ParquetWriter(f, target_schema()) as writer:
-                for i in range(0, len(paths), batch_size):
-                    decoded = list(pool.map(_try_decode, paths[i : i + batch_size]))
-                    errors += [d for d in decoded if isinstance(d, str)]
-                    # After a failure nothing more is written, but the rest is still
-                    # decoded, so the result lists every file that fails.
-                    if not errors:
-                        writer.write_table(pa.Table.from_pylist(decoded, schema=target_schema()))
-                    del decoded  # or it's still in memory while the next batch is decoded
-            if errors:
-                return ChunkResult(out_path.name, len(paths), "failed", errors)
+        with open(tmp, "wb") as f:
+            errors = _write_alerts(f, paths, threads, batch_size, processes)
             f.flush()
             os.fsync(f.fileno())
+        if errors:
+            return ChunkResult(out_path.name, len(paths), "failed", errors)
         os.replace(tmp, out_path)
     finally:
         tmp.unlink(missing_ok=True)
     return ChunkResult(out_path.name, len(paths), "written", seconds=time.monotonic() - start)
+
+
+def _write_alerts(f, paths, threads: int, batch_size: int, processes: int) -> list[str]:
+    """Decode alert files into an open parquet file, a batch per row group.
+
+    Returns the files that failed to decode, with their errors. After the first
+    failure nothing more is written, but the rest is still decoded, so every
+    file that fails is listed.
+    """
+    batch_size = max(1, min(batch_size, math.ceil(len(paths) / processes)))  # so every process gets one
+    batches = [paths[i : i + batch_size] for i in range(0, len(paths), batch_size)]
+    decode = partial(_decode_batch, threads=max(1, threads // processes))
+    errors = []
+    with _executor(processes) as pool, pq.ParquetWriter(f, target_schema()) as writer:
+        for table, batch_errors in _map_in_order(pool, decode, batches, window=2 * processes):
+            errors += batch_errors
+            if not errors:
+                writer.write_table(table)
+    return errors
+
+
+def _executor(processes: int) -> Executor:
+    """Where batches are decoded: worker processes, or a thread of this one if just 1.
+
+    Workers are started fresh ("spawn") rather than forked: forking a process
+    that has pyarrow's threads running can deadlock.
+    """
+    if processes == 1:
+        return ThreadPoolExecutor(max_workers=1)
+    return ProcessPoolExecutor(max_workers=processes, mp_context=multiprocessing.get_context("spawn"))
+
+
+def _map_in_order(pool: Executor, fn, items, window: int):
+    """``fn`` of each item, in order, with at most ``window`` submitted at once.
+
+    Unlike ``pool.map``, which submits everything at once, this bounds how many
+    results can wait in memory for the ones before them. Python 3.14's
+    ``pool.map(..., buffersize=window)`` does the same.
+    """
+    pending = deque()
+    for item in items:
+        pending.append(pool.submit(fn, item))
+        if len(pending) >= window:
+            yield pending.popleft().result()
+    while pending:
+        yield pending.popleft().result()
+
+
+def _decode_batch(paths, threads: int) -> tuple[pa.Table | None, list[str]]:
+    """Decode alert files to a table, or, if any fail, list them with their errors.
+
+    Runs in a worker process (or a thread of this one, with 1 process). The
+    files are read by threads, which wait on the filesystem without holding the
+    GIL, but only one decodes at a time.
+    """
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        decoded = list(pool.map(_try_decode, paths))
+    errors = [d for d in decoded if isinstance(d, str)]
+    if errors:
+        return None, errors
+    return pa.Table.from_pylist(decoded, schema=target_schema()), []
 
 
 def _try_decode(path) -> dict | str:
