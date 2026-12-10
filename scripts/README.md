@@ -69,10 +69,16 @@ landing/
   they lack. The cutouts, `ssSource` and `mpc_orbits` are left out.
 - **A chunk is written whole or not at all.** If any of its files fails to
   decode, nothing is written, and the log lists the files that failed.
-- **Memory holds one batch, not the whole chunk.** A chunk is decoded and
-  written 5,000 alerts at a time (`BATCH_SIZE`), one row group each. Decoded
-  alerts with long histories take about 1 MiB each, so a batch needs a few GiB,
-  where a whole chunk could need tens.
+- **One process per CPU decodes the alerts.** Decoding holds Python's GIL, so
+  one process uses about one core however many threads it has. The job starts
+  one worker process per CPU it's given (`--cpus-per-task`, or `--processes`),
+  and each reads its files with `--threads / --processes` threads.
+- **Memory holds one batch per process, not the whole chunk.** Each process
+  decodes up to 2,000 alerts at a time (`BATCH_SIZE`), written as one row group.
+  Decoded alerts with long histories take about 1 MiB each, so a batch needs up
+  to a few GiB, where a whole chunk could need tens. Memory grows with the
+  number of processes: with 4, a run on alerts with long histories peaked at
+  17.8 GiB, well within the job's 64G.
 - **A subdirectory goes into the manifest once all its chunks are written**,
   and is never looked at again. Until then, each run tries it again, with the
   same files (from `chunk_lists/`), skipping the chunks already written.
@@ -125,3 +131,10 @@ be slow to read (see below).
   node, but old ones took 0.2 to 4 s each to read (roughly 50 files/s),
   probably because they're on colder storage. Keep this in mind for a full
   reconversion. Multi-node support might be needed.
+- **December 2026:** a run used only about one of its 4 CPUs (`TotalCPU` about
+  equal to `Elapsed`), since decoding holds the GIL. Alerts are now decoded in
+  one process per CPU. On S3DF, with 4 processes, 5 chunks of alerts with long
+  histories took 27 minutes instead of about 1 h 30, using 3.0 cores on average
+  and peaking at 17.8 GiB. The workers spent nearly all their time decoding, not
+  waiting on the filesystem, so more CPUs would speed it up further, until the
+  main process, which writes every batch, becomes the limit.

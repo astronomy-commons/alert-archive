@@ -2,6 +2,7 @@ import gzip
 import shutil
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
@@ -39,6 +40,16 @@ def shift_ids(table, offset):
     """The same alerts with new ``diaSourceId``s, so they don't duplicate the originals."""
     index = table.column_names.index("diaSourceId")
     return table.set_column(index, "diaSourceId", pc.add(table["diaSourceId"], offset))
+
+
+def assert_same_alerts(actual: pa.Table, expected: pa.Table):
+    """Check two tables have the same schema and the same values in every row.
+
+    The rows are compared by their ``repr``, in which NaN equals NaN: the nested
+    float columns have NaNs, which ``Table.equals`` treats as different.
+    """
+    assert actual.schema.equals(expected.schema)
+    assert [repr(row) for row in actual.to_pylist()] == [repr(row) for row in expected.to_pylist()]
 
 
 @pytest.fixture(scope="session")

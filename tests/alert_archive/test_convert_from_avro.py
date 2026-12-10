@@ -6,6 +6,7 @@ import nested_pandas as npd
 import pyarrow.parquet as pq
 import pytest
 from alert_archive.convert_from_avro import (
+    BATCH_SIZE,
     MANIFEST_NAME,
     UnknownFormatError,
     convert_chunk,
@@ -14,6 +15,7 @@ from alert_archive.convert_from_avro import (
     update,
 )
 from alert_archive.schema import known_schema, target_schema
+from conftest import assert_same_alerts
 
 
 def statuses(results):
@@ -100,6 +102,52 @@ def test_convert_chunk_fails_on_any_bad_file(tmp_path, avro_alert_files):
     assert len(result.errors) == 2
     assert "0.avro.gz" in result.errors[0] and "9.avro.gz" in result.errors[1]
     assert list(out_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("batch_size", "processes", "row_groups"),
+    [(3, 1, [3, 1]), (BATCH_SIZE, 2, [2, 2])],
+    ids=["batches", "processes"],
+)
+def test_convert_chunk_in_batches(tmp_path, avro_alert_files, batch_size, processes, row_groups):
+    """A batch per row group, a chunk split evenly across processes, and the same alerts in the same order."""
+    at_once, batched = tmp_path / "at_once.parquet", tmp_path / "batched.parquet"
+    convert_chunk(avro_alert_files, at_once, threads=2)
+    result = convert_chunk(avro_alert_files, batched, threads=2, batch_size=batch_size, processes=processes)
+    assert (result.status, result.n_files, result.errors) == ("written", 4, [])
+
+    metadata = pq.read_metadata(batched)
+    assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == row_groups
+    assert_same_alerts(pq.read_table(batched), pq.read_table(at_once))
+
+
+@pytest.mark.parametrize("processes", [1, 2])
+def test_convert_chunk_fails_in_a_later_batch(tmp_path, avro_alert_files, processes):
+    """A bad file after a written batch fails the chunk: all bad files are listed, and nothing is left."""
+    bad = [tmp_path / f"bad{i}.avro.gz" for i in range(2)]
+    for path in bad:
+        path.write_bytes(b"not gzip")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    a, b, c, d = avro_alert_files
+    # Batches [a, b] (written), [bad0, c] (fails), and [d, bad1] (still decoded, to list bad1).
+    paths = [a, b, bad[0], c, d, bad[1]]
+    result = convert_chunk(paths, out_dir / "chunk.parquet", threads=2, batch_size=2, processes=processes)
+    assert result.status == "failed"
+    assert [e.split(":")[0] for e in result.errors] == [str(p) for p in bad]
+    assert list(out_dir.iterdir()) == []
+
+
+def test_convert_chunk_removes_files_of_killed_runs(tmp_path, avro_alert_files):
+    """A temporary file left by a killed run of the chunk is removed; other chunks' are left alone."""
+    stale = tmp_path / ".chunk.parquet.12345.tmp"
+    other = tmp_path / ".other.parquet.12345.tmp"
+    stale.write_bytes(b"partly written")
+    other.write_bytes(b"partly written")
+    result = convert_chunk(avro_alert_files, tmp_path / "chunk.parquet", threads=2)
+    assert result.status == "written"
+    assert not stale.exists()
+    assert other.exists()
 
 
 def test_convert_chunk_fails_on_any_unknown_format(tmp_path, avro_alert_files, unknown_format_alert):
