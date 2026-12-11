@@ -3,6 +3,7 @@
 Subcommands:
 
 - ``convert-from-avro``: :mod:`alert_archive.convert_from_avro`.
+- ``set-default``: :func:`alert_archive.collection.set_default_catalog`.
 """
 
 import argparse
@@ -11,6 +12,8 @@ from collections import Counter
 from pathlib import Path
 
 from alert_archive import convert_from_avro
+from alert_archive.collection import set_default_catalog
+from alert_archive.config import PathConfig
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,14 @@ def _parser() -> argparse.ArgumentParser:
         default=convert_from_avro.CHUNK_SIZE,
         help=f"alerts per chunk, for a new output directory; default: {convert_from_avro.CHUNK_SIZE}",
     )
+
+    default_cmd = commands.add_parser(
+        "set-default",
+        help="point the root of collections/ at the daily or weekly catalog",
+    )
+    default_cmd.set_defaults(handler=_set_default)
+    default_cmd.add_argument("catalog", choices=["daily", "weekly"])
+    default_cmd.add_argument("--root", type=Path, default=PathConfig().root, help="default: the real archive")
     return parser
 
 
@@ -84,3 +95,9 @@ def _convert(args) -> int:
         counts["failed"],
     )
     return 1 if counts["failed"] else 0
+
+
+def _set_default(args) -> int:
+    """Point the root at the given catalog."""
+    set_default_catalog(PathConfig(root=args.root), args.catalog)
+    return 0

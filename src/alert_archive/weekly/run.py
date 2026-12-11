@@ -1,10 +1,10 @@
-"""Weekly re-import: rebalance the catalog as a new version of the collection.
+"""Weekly re-import: rebalance the daily catalog as a new version of both catalogs.
 
 The daily runs only add files to existing pixels, and the margin and index don't
-cover their alerts. Once a week, this re-imports the current catalog as a new
-version of the alert archive collection, with a margin and a ``diaSourceId`` index,
-and points ``collection.properties`` at it. One previous version is kept.
-Versions are UTC dates (see :mod:`alert_archive.collection` for the layout).
+cover their alerts. Once a week, this re-imports the daily catalog as a new
+version, with a margin and a ``diaSourceId`` index, in both trees, and makes it
+current. One previous version is kept. Versions are UTC dates (see
+:mod:`alert_archive.collection` for the layout).
 """
 
 import logging
@@ -15,7 +15,6 @@ from dask.distributed import Client
 
 from ..collection import (
     collection_versions,
-    collections_dir,
     current_catalog_dir,
     remove_versions,
     set_current_version,
@@ -25,7 +24,7 @@ from ..daily.increment import remove_orphan_files, update_metadata
 from ..notify import send_email, weekly_skipped_summary
 from ..pipeline import Pipeline
 from ..state import PipelineState, new_run_id
-from .reimport import build_version
+from .reimport import build_version, copy_to_daily
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +33,12 @@ WEEKLY_DASK = DaskConfig(n_workers=8, memory_limit="50GiB")
 
 
 class WeeklyPipeline(Pipeline):
-    """Re-import the catalog as a new version of the collection and make it current."""
+    """Re-import the daily catalog as a new version of both catalogs and make it current."""
 
     def run(self, client: Client, tmp_dir: Path) -> Path | None:
-        """Re-import the catalog as a new version and make it current.
+        """Re-import the daily catalog as a new version and make it current.
 
-        It reads the collection's current main catalog
+        It reads the daily catalog's current main catalog
         (:func:`~alert_archive.collection.current_catalog_dir`). Holding the
         pipeline lock, it:
 
@@ -47,27 +46,27 @@ class WeeklyPipeline(Pipeline):
            the current version is already today's;
         2. deletes orphaned daily files and rebuilds the metadata from disk, so
            the re-import neither merges orphans nor counts deleted files;
-        3. re-imports into ``<version>/``, a collection with the margin and index
+        3. re-imports into ``weekly/<version>/``, with the margin and index
            (hats-import checks that no rows were lost);
-        4. marks the merged runs consolidated;
-        5. points ``collection.properties`` at the new version, atomically;
-        6. deletes every version but the new and previous ones.
+        4. copies that into ``daily/<version>/``, in leaf directories;
+        5. marks the merged runs consolidated;
+        6. points the daily tree, the weekly tree and the root at the new version;
+        7. deletes every version but the new and previous ones, in both trees.
 
-        If a step before 5 fails, the collection is unchanged, and the next
-        run (even a retry the same day) deletes the failed version's directory.
+        If a step before 6 fails, no pointer changes, and the next run (even a
+        retry the same day) deletes the failed version's directories.
 
         Returns
         -------
         pathlib.Path or None
-            The new main catalog, or None if the format-change flag is set.
+            The new weekly main catalog, or None if the format-change flag is set.
 
         Raises
         ------
         FileNotFoundError
-            If the collection has no current version yet.
+            If the daily tree has no current version yet.
         ValueError
-            If the current version is already today's, or hats-import didn't
-            read as many rows as the catalog's metadata counts.
+            If the current version is already today's, or the new version lost rows.
         alert_archive.state.LockHeldError
             If another job holds the pipeline lock.
         """
@@ -80,7 +79,6 @@ class WeeklyPipeline(Pipeline):
                 send_email(*weekly_skipped_summary(flag))
                 return None
 
-            collection_dir = collections_dir(paths)
             source_dir = current_catalog_dir(paths)
             previous = source_dir.parent.name
             version = new_run_id(date_only=True)
@@ -89,20 +87,23 @@ class WeeklyPipeline(Pipeline):
                     f"{source_dir} is already today's version. Versions are named by their date, "
                     "so the re-import runs at most once a day."
                 )
-            remove_versions(collection_dir, {version})
+            for tree in (paths.daily_dir, paths.weekly_dir):
+                remove_versions(tree, {version})
 
             runs = state.runs()
             remove_orphan_files(source_dir, [r.file_name for r in runs if r.file_name])
             update_metadata(hats.read_hats(source_dir))
 
             catalog_dir = build_version(
-                client, source_dir, collection_dir, version, self.config.import_config
+                client, source_dir, paths.weekly_dir, version, self.config.import_config
             )
+            copy_to_daily(catalog_dir, paths.daily_dir)
 
             state._mark_consolidated(r.run_id for r in runs if not r.consolidated)
-            set_current_version(collection_dir, version)
-            logger.info("%s now points to version %s.", collection_dir, version)
-            remove_versions(collection_dir, collection_versions(collection_dir) - {version, previous})
+            set_current_version(paths, version)
+            logger.info("Version %s is now current.", version)
+            for tree in (paths.daily_dir, paths.weekly_dir):
+                remove_versions(tree, collection_versions(tree) - {version, previous})
         return catalog_dir
 
 
