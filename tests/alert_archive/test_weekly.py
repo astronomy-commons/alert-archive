@@ -20,7 +20,7 @@ from alert_archive.state import PipelineState, RunRecord
 from alert_archive.weekly import run as weekly_run
 from alert_archive.weekly.reimport import INDEX_COLUMN, copy_to_daily
 from alert_archive.weekly.run import WEEKLY_DASK, WeeklyPipeline, main
-from conftest import ADOPTED, shift_ids, assert_same_alerts
+from conftest import ADOPTED, assert_same_alerts, shift_ids
 from dask.distributed import Client
 
 BASELINE_ROWS = 12
@@ -75,13 +75,9 @@ def flat_files(catalog_dir) -> list[Path]:
 
 def read_alerts(catalog_dir) -> pa.Table:
     """Every alert in a catalog's files, flat or in leaf directories, sorted by ``diaSourceId``."""
-    files = [
-        path for pixel_files in leaf_files(catalog_dir).values() for path in pixel_files
-    ]
+    files = [path for pixel_files in leaf_files(catalog_dir).values() for path in pixel_files]
     files += flat_files(catalog_dir)
-    return pa.concat_tables(pq.ParquetFile(path).read() for path in files).sort_by(
-        INDEX_COLUMN
-    )
+    return pa.concat_tables(pq.ParquetFile(path).read() for path in files).sort_by(INDEX_COLUMN)
 
 
 def logged_runs(config) -> dict[str, RunRecord]:
@@ -228,9 +224,7 @@ def test_weekly_runs_once_a_day(config):
 def test_weekly_skips_while_format_change_flagged(config, monkeypatch):
     """With the format-change flag set, nothing is written and an email says why."""
     emails = []
-    monkeypatch.setattr(
-        weekly_run, "send_email", lambda subject, body: emails.append((subject, body))
-    )
+    monkeypatch.setattr(weekly_run, "send_email", lambda subject, body: emails.append((subject, body)))
     state = PipelineState(config.paths.state_dir)
     state.flag_format_change(DAILY_RUN, {"unknown": [9999]})
 
@@ -246,9 +240,7 @@ def test_weekly_skips_while_format_change_flagged(config, monkeypatch):
 def test_weekly_deletes_orphans(config):
     """Files left by a crashed daily run are deleted, not merged: their chunks get ingested again."""
     daily_file = add_daily_run(config)
-    orphan = daily_file.with_name(
-        "20261103T225212Z.parquet"
-    )  # a later run, not in the log
+    orphan = daily_file.with_name("20261103T225212Z.parquet")  # a later run, not in the log
     shutil.copy(daily_file, orphan)
 
     catalog_dir = run_weekly(config, FIRST_WEEKLY)
@@ -263,9 +255,7 @@ def test_weekly_rebuilds_stale_metadata(config):
     source_dir = current_catalog_dir(config.paths)
     add_daily_run(config)
     PipelineState(config.paths.state_dir).reingest_runs(source_dir, [DAILY_RUN])
-    assert (
-        hats.read_hats(source_dir).catalog_info.total_rows == BASELINE_ROWS + DAILY_ROWS
-    )  # stale
+    assert hats.read_hats(source_dir).catalog_info.total_rows == BASELINE_ROWS + DAILY_ROWS  # stale
 
     catalog_dir = run_weekly(config, FIRST_WEEKLY)
 
@@ -275,9 +265,7 @@ def test_weekly_rebuilds_stale_metadata(config):
 def test_main_defaults_to_weekly_dask(monkeypatch, tmp_path):
     """``main`` uses the bigger Dask settings, on the real root or the one given."""
     seen = []
-    monkeypatch.setattr(
-        WeeklyPipeline, "execute", lambda self: seen.append(self.config)
-    )
+    monkeypatch.setattr(WeeklyPipeline, "execute", lambda self: seen.append(self.config))
     main()
     main(str(tmp_path))
     assert [c.dask for c in seen] == [WEEKLY_DASK, WEEKLY_DASK]
