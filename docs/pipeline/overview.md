@@ -10,15 +10,17 @@ flowchart LR
     conv["Converter<br/>Avro → Parquet"]
     landing[("landing/<br/>Parquet chunks")]
     daily["Daily run"]
-    current[("collections/<br/>current version")]
+    daily_catalog[("collections/daily/<br/>current version")]
+    weekly_catalog[("collections/weekly/<br/>current version")]
     users["Users<br/>public URL + USDF path"]
     weekly["Weekly re-import"]
     dump[("Parquet dump<br/>(history)")]
     first["Baseline + replay<br/>(one time)"]
 
-    raw --> conv --> landing --> daily --> current --> users
-    current --> weekly -->|new version| current
-    dump -.-> first -.->|moved in once| current
+    raw --> conv --> landing --> daily --> daily_catalog --> users
+    daily_catalog --> weekly -->|new version| daily_catalog & weekly_catalog
+    weekly_catalog --> users
+    dump -.-> first -.->|moved in once| daily_catalog
 ```
 
 ## The stages
@@ -34,27 +36,36 @@ of up to 50,000 alerts and writes them to `landing/`. More info coming soon!
 
 **Daily run.** This finds the chunks in `landing/`
 that no run has ingested yet, checks that their alert format is one the catalog
-supports, and adds their alerts to the collection's current version. Each run writes one new file into
+supports, and adds their alerts to the daily catalog's current version. Each run writes one new file into
 every catalog pixel it touches and updates the catalog's metadata. See
 [The daily run](daily_run.md).
 
-**The catalog.** Users read `collections/`, published as
+**The catalogs.** Users read `collections/`, published as
 `/sdf/data/rubin/cosmicdata/lsdb/rubin_alert_archive` (a symlink)
-and at <http://slac.data.lsdb.io:10942/lsdb/rubin_alert_archive/>. Its
-`collection.properties` always points at the current version, so the symlink
-never changes.
+and at <http://slac.data.lsdb.io:10942/lsdb/rubin_alert_archive/>. It holds two
+catalogs with the same versions:
+
+- `weekly/` changes only when the weekly re-import makes a new version. Its
+  pixels are flat `Npix=<pixel>.parquet` files, which any recent LSDB reads.
+- `daily/` also has every night's alerts since: each pixel is a directory, and
+  each daily run adds a file to it. Over HTTP, it needs LSDB 0.12 or later.
+
+The root's `collection.properties` points at the weekly catalog's current version, until
+`alert-archive set-default daily` moves it (see [Runbook](runbook.md)). Each
+catalog also opens on its own, e.g. `lsdb.open_catalog(".../rubin_alert_archive/daily")`.
+The pointers change in place, so the symlink never changes.
 
 **Weekly re-import.** The daily runs never split a pixel, and the margin and
 `diaSourceId` index don't cover their alerts. Once a week, `scripts/weekly.sbatch`
-re-imports the current version, repartitioned and with a margin and index, as a
-new version named by its UTC date, and makes it current. The previous version is
-kept and opens on its own. e.g. `lsdb.open_catalog(".../rubin_alert_archive/20261031")`.
+re-imports the daily catalog's current version, repartitioned and with a margin
+and index, as a new version of both catalogs named by its UTC date, and makes it
+current. The previous version is kept and opens on its own, e.g.
+`lsdb.open_catalog(".../rubin_alert_archive/weekly/20261031")`.
 See {py:mod}`alert_archive.weekly.run`.
 
 **Scheduling.** Cron starts the daily run every night at 05:07 Pacific, after
 the converter (04:00) and before the nightly benchmarks (06:17). The weekly
-re-import is still started by hand, with `sbatch scripts/weekly.sbatch`. See
-"Schedule" in `scripts/README.md`.
+re-import runs on Saturdays at 8am Pacific. See "Schedule" in `scripts/README.md`.
 
 **Baseline and replay (one time).** The catalog was started from Neven's
 Parquet dump of the archive, until alerts stopped flowing in mid-July 2026
@@ -77,18 +88,22 @@ rubin_alert_archive_v2/
 │   ├── ingested.jsonl                        one line per run: its chunks and alert counts
 │   ├── format_change.json                    only while the format-change flag is set
 │   └── lock                                  only while a run is in progress
-└── collections/                              the HATS collection users read
-    ├── collection.properties                 points to the current version
-    ├── 20261031/                             the previous version
-    └── 20261107/                             the current version
-        ├── collection.properties
-        ├── rubin_alert_archive_20261107/     the main catalog, which the daily runs write to
-        │   ├── hats.properties, partition_info.csv, skymap.fits, ...
-        │   └── dataset/Norder=<k>/Dir=<d>/Npix=<pixel>/
-        │       ├── Npix=<pixel>.parquet      alerts from the re-import
-        │       └── 20261108T225212Z.parquet  alerts from one daily run, named by its run ID
-        ├── rubin_alert_archive_20261107_10arcs/
-        └── rubin_alert_archive_20261107_diaSourceId/
+└── collections/                              the HATS collections users read
+    ├── collection.properties                 points into weekly/ (or daily/)
+    ├── weekly/
+    │   ├── collection.properties             points to the current version
+    │   ├── 20261031/                         the previous version
+    │   └── 20261107/                         the current version
+    │       ├── collection.properties
+    │       ├── rubin_alert_archive_20261107/ the main catalog
+    │       │   ├── hats.properties, partition_info.csv, skymap.fits, ...
+    │       │   └── dataset/Norder=<k>/Dir=<d>/Npix=<pixel>.parquet
+    │       ├── rubin_alert_archive_20261107_10arcs/
+    │       └── rubin_alert_archive_20261107_diaSourceId/
+    └── daily/                                the same, but each pixel is a directory:
+        └── 20261107/rubin_alert_archive_20261107/dataset/Norder=<k>/Dir=<d>/Npix=<pixel>/
+            ├── Npix=<pixel>.parquet          alerts from the re-import
+            └── 20261108T225212Z.parquet      alerts from one daily run, named by its run ID
 ```
 
 Note that `state/` sits next to the catalog and not inside it. [State and notifications](state_and_notifications.md)
@@ -110,8 +125,8 @@ until we're fully confident in the live catalog.
 | {py:mod}`alert_archive.notify` | The emails each run sends |
 | {py:mod}`alert_archive.config` | Paths, Dask settings and hats-import settings, with defaults for S3DF |
 | {py:mod}`alert_archive.weekly.run` | The weekly re-import, from the lock to making the new version current |
-| {py:mod}`alert_archive.weekly.reimport` | Re-imports the catalog as a new version with a margin and an index |
-| {py:mod}`alert_archive.collection` | Finds the current catalog, makes a version current, deletes old ones, and moves `working/` in once |
+| {py:mod}`alert_archive.weekly.reimport` | Re-imports the daily catalog as a new version with a margin and an index, and copies it into the daily catalog |
+| {py:mod}`alert_archive.collection` | Finds the daily catalog's current version, makes a version current, points the root at either catalog, deletes old versions, and moves `working/` in once |
 | {py:mod}`alert_archive.baseline` | The one-time baseline import |
 
 The Slurm scripts that run them are in `scripts/`: `daily.sbatch`, `weekly.sbatch`

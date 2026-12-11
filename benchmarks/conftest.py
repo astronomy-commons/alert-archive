@@ -1,15 +1,17 @@
 """Shared fixtures for the alert archive benchmarks."""
 
 import os
+from pathlib import Path
 
 import lsdb
 import pytest
 from dask.distributed import Client, LocalCluster
+from hats.catalog.dataset.collection_properties import CollectionProperties
 from lbench.runner import run_cprofile, run_memray
 
-# The daily-updated working catalog. Its contents grow every night, so timings
+# The daily catalog. Its contents grow every night, so timings
 # reflect both code changes and catalog growth.
-ALERT_ARCHIVE_PATH = "/sdf/data/rubin/shared/lsdb_commissioning/rubin_alert_archive_v2/working"
+DAILY_DIR = Path("/sdf/data/rubin/shared/lsdb_commissioning/rubin_alert_archive_v2/collections/daily")
 GAIA_PATH = "/sdf/data/rubin/cosmicdata/lsdb/gaia_dr3"
 
 
@@ -24,7 +26,8 @@ def alert_archive():
     ~5-10 MB for a few ``diaSource`` fields). Nested sub-columns use dot
     notation, e.g. ``"diaSource.band"``.
     """
-    return lambda columns: lsdb.open_catalog(ALERT_ARCHIVE_PATH, columns=columns)
+    catalog_dir = DAILY_DIR / CollectionProperties.read_from_dir(DAILY_DIR).hats_primary_table_url
+    return lambda columns: lsdb.open_catalog(catalog_dir, columns=columns)
 
 
 @pytest.fixture(scope="session")

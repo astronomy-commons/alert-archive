@@ -1,8 +1,8 @@
 # The daily run
 
-The daily run adds the alerts in `landing/` that aren't in the catalog yet, then
-emails a summary of what it did. It's {py:func}`alert_archive.daily.run.main`,
-started by `scripts/daily.sbatch`.
+The daily run adds the alerts in `landing/` that aren't in the daily catalog
+(`collections/daily/`) yet, then emails a summary of what it did. It's
+{py:func}`alert_archive.daily.run.main`, started by `scripts/daily.sbatch`.
 
 ## What a run does
 

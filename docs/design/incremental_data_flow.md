@@ -22,7 +22,7 @@ flowchart TD
     %% ---------- bootstrap ----------
     BASE["Baseline build: full hats-import<br/>of the Jun 26 chunks (baseline.py)"]
     DUMP --> BASE
-    WORK[("New working catalog<br/>Npix=N/ directories, 1101 columns<br/>main table only, grows nightly")]
+    WORK[("Daily catalog<br/>Npix=N/ directories, 1101 columns<br/>main table only, grows nightly")]
     BASE --> WORK
 
     %% ---------- daily ----------
@@ -90,7 +90,7 @@ for this repo, red = alert-format-change handling, orange dashed = not settled y
   The frozen catalog, as rebuilt on 2026-10-20, holds exactly those
   16.5M alerts, so after the replay both catalogs should have the same alerts.
 - **Location:** `/sdf/data/rubin/shared/lsdb_commissioning/rubin_alert_archive_v2/`,
-  holding `collections/`, the collection users read and the pipeline writes to.
+  holding `collections/`, the collections users read and the pipeline writes to.
 - **The baseline** (`baseline.py`) imports the 263 Jun 26 chunks with 6-digit
   prefixes (10.77M alerts) into an empty `working/` with hats-import. They are
   picked by name: all of them sort before every later chunk, up to
@@ -121,7 +121,7 @@ for this repo, red = alert-format-change handling, orange dashed = not settled y
 - **The daily run** (`daily/run.py`), under the lock: stops if the
   format-change flag is set, removes orphans, finds landing chunks not yet
   ingested, checks every chunk's format from its parquet footer, then imports
-  them with hats-import aligned to the working catalog's pixels
+  them with hats-import aligned to the daily catalog's pixels
   (`existing_pixels`) and writes them in with `write_partitions`. Chunks not
   named `<6-digit prefix>__<start>-<end>.parquet` are skipped and reported,
   which keeps out duplicate directories like `17005/`. A run with nothing new
@@ -130,16 +130,19 @@ for this repo, red = alert-format-change handling, orange dashed = not settled y
   consolidated file, written by the baseline and later by each weekly
   re-import, keeps hats-import's default name `Npix=<pixel>.parquet`. Each
   daily run adds a `<run_id>.parquet` next to it.
-- **The collection's first version** is the baseline's `working/`, moved in once
-  by `collection.adopt_working`, without a margin or index. From then on, the
-  daily run and the weekly re-import only use the collection's current version.
-- **The weekly re-import** (`weekly/run.py`) re-imports the current version as a
-  new version of `collections/`, named by its UTC date, so at most one a day.
+- **The daily catalog's first version** is the baseline's `working/`, moved
+  into `collections/daily/` once by `collection.adopt_working`, without a margin
+  or index. From then on, the daily run and the weekly re-import only use the
+  daily catalog's current version.
+- **The weekly re-import** (`weekly/run.py`) re-imports the daily catalog's
+  current version as a new version, named by its UTC date, so at most one a day.
   Each version is a collection of its own: the main catalog (at most 200k rows
-  per pixel), a 10 arcsec margin and a `diaSourceId` index. It marks the merged
-  runs `consolidated` before the swap, so none is ingested twice, then points
-  `collection.properties` at the new version in one atomic write and keeps only
-  the previous version. If it fails before the swap, the collection is unchanged.
+  per pixel), a 10 arcsec margin and a `diaSourceId` index. It's written to
+  `collections/weekly/` in flat files, and copied to `collections/daily/` for
+  the daily runs to add to. It marks the merged runs `consolidated` before the
+  swap, so none is ingested twice, then points both catalogs and the root at the
+  new version and keeps only the previous version. If it fails before the swap,
+  the collections are unchanged.
 - **Pipeline state** lives in `rubin_alert_archive_v2/state/`, outside the
   catalog so it survives the weekly re-import:
   - `ingested.jsonl`: one line per daily run, with the run ID, its start
@@ -196,7 +199,7 @@ for this repo, red = alert-format-change handling, orange dashed = not settled y
   so nothing downstream can recover them. Revisit this when we port the
   converter, where we can choose to keep them. Adding them later changes
   the catalog's columns, which needs a full re-import.
-- **Unknown alert formats stop the pipeline.** Users read the working catalog
+- **Unknown alert formats stop the pipeline.** Users can read the daily catalog
   directly, so best-effort rows would reach them the same day. When a daily run
   finds an alert format it doesn't know, it writes nothing, sets the
   format-change flag and sends an email. While the flag is set, daily runs stop
@@ -285,11 +288,11 @@ the smallest level that contains it:
   Pixels keep growing until the weekly re-import. While a format-change flag
   is set, the daily runs stop too, so nothing grows while the merge waits.
 - **Stale margin and index are acceptable for now.** They are rebuilt only by
-  the weekly re-import. Users reading the working catalog between re-imports
+  the weekly re-import. Users reading the daily catalog between re-imports
   can miss crossmatches with new alerts near pixel boundaries, and
   `id_search` by `diaSourceId` doesn't find alerts added since the last
   re-import.
-- **Users read the working catalog directly.** It is updated daily, with no
+- **Users can read the daily catalog directly.** It is updated daily, with no
   snapshot in between, so readers see the run as it happens:
   - While a daily run is writing, new files in existing pixels show up at
     once, but new pixels, row counts and skymaps catch up only when the run
